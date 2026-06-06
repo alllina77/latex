@@ -1,0 +1,111 @@
+\babel@toc {russian}{}\relax 
+\babel@toc {english}{}\relax 
+\babel@toc {russian}{}\relax 
+\babel@toc {english}{}\relax 
+\babel@toc {russian}{}\relax 
+\contentsline {section}{РЕЗЮМЕ СТАРТАП-ПРОЕКТА}{13}{section*.5}%
+\contentsline {section}{ВВЕДЕНИЕ}{16}{section*.6}%
+\contentsline {section}{\numberline {1}Анализ предметной области}{19}{section.1}%
+\contentsline {subsection}{\numberline {1.1}Понятие фитнеса, здорового образа жизни и роль информационных систем}{19}{subsection.1.1}%
+\contentsline {subsection}{\numberline {1.2}Специфика задачи индивидуального планирования тренировок}{20}{subsection.1.2}%
+\contentsline {subsection}{\numberline {1.3}Анализ пользовательских потребностей}{20}{subsection.1.3}%
+\contentsline {subsection}{\numberline {1.4}Классификация цифровых решений в области физической активности}{21}{subsection.1.4}%
+\contentsline {subsubsection}{\numberline {1.4.1}Тренировочные дневники и трекеры активности}{21}{subsubsection.1.4.1}%
+\contentsline {subsubsection}{\numberline {1.4.2}Сервисы контроля питания}{22}{subsubsection.1.4.2}%
+\contentsline {subsubsection}{\numberline {1.4.3}Экосистемы носимых устройств}{22}{subsubsection.1.4.3}%
+\contentsline {subsubsection}{\numberline {1.4.4}Социальные и мотивационные платформы}{22}{subsubsection.1.4.4}%
+\contentsline {subsection}{\numberline {1.5}Сравнение архитектурных решений}{22}{subsection.1.5}%
+\contentsline {subsection}{\numberline {1.6}Пользовательские сценарии и функциональные потребности}{23}{subsection.1.6}%
+\contentsline {subsection}{\numberline {1.7}Требования к качеству данных и безопасности}{24}{subsection.1.7}%
+\contentsline {subsection}{\numberline {1.8}Обзор аналогов}{24}{subsection.1.8}%
+\contentsline {subsection}{\numberline {1.9}Актуальность разработки}{26}{subsection.1.9}%
+\contentsline {section}{\numberline {2}Техническое задание}{28}{section.2}%
+\contentsline {subsection}{\numberline {2.1}Основание для разработки}{28}{subsection.2.1}%
+\contentsline {subsection}{\numberline {2.2}Цель и назначение разработки}{28}{subsection.2.2}%
+\contentsline {subsection}{\numberline {2.3}Функциональные требования}{29}{subsection.2.3}%
+\contentsline {subsection}{\numberline {2.4}Роли пользователей}{30}{subsection.2.4}%
+\contentsline {subsection}{\numberline {2.5}Требования к интерфейсу}{30}{subsection.2.5}%
+\contentsline {subsubsection}{\numberline {2.5.1}Экран авторизации и регистрации}{31}{subsubsection.2.5.1}%
+\contentsline {subsubsection}{\numberline {2.5.2}Главное окно: верхняя панель и пример раздела <<Тренировки>>}{32}{subsubsection.2.5.2}%
+\contentsline {subsubsection}{\numberline {2.5.3}Разделы <<Питание>>, <<Социальные сети>>, <<Поддержка>>, <<Аватар>> и профиль}{33}{subsubsection.2.5.3}%
+\contentsline {subsection}{\numberline {2.6}Сценарии использования}{34}{subsection.2.6}%
+\contentsline {subsubsection}{\numberline {2.6.1}Регистрация нового пользователя}{34}{subsubsection.2.6.1}%
+\contentsline {subsubsection}{\numberline {2.6.2}Вход в систему}{35}{subsubsection.2.6.2}%
+\contentsline {subsubsection}{\numberline {2.6.3}Заполнение и изменение профиля}{35}{subsubsection.2.6.3}%
+\contentsline {subsubsection}{\numberline {2.6.4}Создание и корректировка индивидуального плана тренировок}{36}{subsubsection.2.6.4}%
+\contentsline {subsubsection}{\numberline {2.6.5}Выполнение тренировки по плану}{36}{subsubsection.2.6.5}%
+\contentsline {subsubsection}{\numberline {2.6.6}Ведение дневника питания}{37}{subsubsection.2.6.6}%
+\contentsline {subsubsection}{\numberline {2.6.7}Раздел поддержки и отметки самочувствия}{37}{subsubsection.2.6.7}%
+\contentsline {subsubsection}{\numberline {2.6.8}Модуль <<Аватар>> и наблюдение за <<опытом>>}{38}{subsubsection.2.6.8}%
+\contentsline {subsubsection}{\numberline {2.6.9}Активность в социальной ленте}{38}{subsubsection.2.6.9}%
+\contentsline {subsubsection}{\numberline {2.6.10}Просмотр статистики и истории результатов}{39}{subsubsection.2.6.10}%
+\contentsline {subsection}{\numberline {2.7}Требования к оформлению документации}{39}{subsection.2.7}%
+\contentsline {section}{\numberline {3}Технический проект}{40}{section.3}%
+\contentsline {subsection}{\numberline {3.1}Общая характеристика организации решения задачи}{40}{subsection.3.1}%
+\contentsline {subsection}{\numberline {3.2}Обоснование выбора технологии проектирования}{41}{subsection.3.2}%
+\contentsline {subsubsection}{\numberline {3.2.1}Платформа Node.js и каркас Express}{41}{subsubsection.3.2.1}%
+\contentsline {subsubsection}{\numberline {3.2.2}СУБД PostgreSQL}{41}{subsubsection.3.2.2}%
+\contentsline {subsubsection}{\numberline {3.2.3}JWT и bcrypt}{42}{subsubsection.3.2.3}%
+\contentsline {subsection}{\numberline {3.3}Архитектура серверного приложения}{42}{subsection.3.3}%
+\contentsline {subsubsection}{\numberline {3.3.1}Структурная декомпозиция и порядок запуска}{42}{subsubsection.3.3.1}%
+\contentsline {subsubsection}{\numberline {3.3.2}Конвейер middleware}{43}{subsubsection.3.3.2}%
+\contentsline {subsubsection}{\numberline {3.3.3}Режим SPA и раздача интерфейса}{44}{subsubsection.3.3.3}%
+\contentsline {subsection}{\numberline {3.4}Диаграмма компонентов}{44}{subsection.3.4}%
+\contentsline {subsection}{\numberline {3.5}Подсистема доступа к данным}{45}{subsection.3.5}%
+\contentsline {subsubsection}{\numberline {3.5.1}Пул соединений и режим SSL}{45}{subsubsection.3.5.1}%
+\contentsline {subsubsection}{\numberline {3.5.2}Операции run, get, all}{45}{subsubsection.3.5.2}%
+\contentsline {subsubsection}{\numberline {3.5.3}Инициализация схемы}{45}{subsubsection.3.5.3}%
+\contentsline {subsection}{\numberline {3.6}Идентификация, аутентификация и ограничение нагрузки}{46}{subsection.3.6}%
+\contentsline {subsubsection}{\numberline {3.6.1}Регистрация и вход}{46}{subsubsection.3.6.1}%
+\contentsline {subsubsection}{\numberline {3.6.2}Проверка JWT на защищённых маршрутах}{46}{subsubsection.3.6.2}%
+\contentsline {subsection}{\numberline {3.7}Реализация прикладных сервисов и спецификация API}{46}{subsection.3.7}%
+\contentsline {subsubsection}{\numberline {3.7.1}Профиль и данные учётной записи}{46}{subsubsection.3.7.1}%
+\contentsline {subsubsection}{\numberline {3.7.2}Пользовательское хранилище ключ -- значение}{47}{subsubsection.3.7.2}%
+\contentsline {subsubsection}{\numberline {3.7.3}Социальная лента}{47}{subsubsection.3.7.3}%
+\contentsline {subsubsection}{\numberline {3.7.4}Перечень конечных точек REST API}{48}{subsubsection.3.7.4}%
+\contentsline {subsubsection}{\numberline {3.7.5}Соглашения о кодах ответов и формате ошибок}{54}{subsubsection.3.7.5}%
+\contentsline {subsection}{\numberline {3.8}Проект данных программной системы}{54}{subsection.3.8}%
+\contentsline {subsubsection}{\numberline {3.8.1}Описание сущностей серверной части}{54}{subsubsection.3.8.1}%
+\contentsline {subsection}{\numberline {3.9}Конфигурация окружения}{57}{subsection.3.9}%
+\contentsline {subsection}{\numberline {3.10}Информационная безопасность}{58}{subsection.3.10}%
+\contentsline {subsection}{\numberline {3.11}Производительность, масштабирование и наблюдаемость}{58}{subsection.3.11}%
+\contentsline {subsection}{\numberline {3.12}Ограничения реализации и направления развития}{59}{subsection.3.12}%
+\contentsline {subsection}{\numberline {3.13}Запуск и проверка серверной подсистемы}{59}{subsection.3.13}%
+\contentsline {subsection}{\numberline {3.14}Развёртывание на платформе Render}{59}{subsection.3.14}%
+\contentsline {section}{\numberline {4}Рабочий проект}{61}{section.4}%
+\contentsline {subsection}{\numberline {4.1}Классы, используемые при разработке сайта}{61}{subsection.4.1}%
+\contentsline {subsection}{\numberline {4.2}Спецификация модулей серверной части}{61}{subsection.4.2}%
+\contentsline {subsubsection}{\numberline {4.2.1}Модуль доступа к данным <<db.js>>}{61}{subsubsection.4.2.1}%
+\contentsline {subsubsection}{\numberline {4.2.2}Конвейер middleware Express}{63}{subsubsection.4.2.2}%
+\contentsline {subsubsection}{\numberline {4.2.3}Модуль аутентификации и управления сеансом}{64}{subsubsection.4.2.3}%
+\contentsline {subsubsection}{\numberline {4.2.4}Модуль профиля пользователя}{67}{subsubsection.4.2.4}%
+\contentsline {subsubsection}{\numberline {4.2.5}Модуль пользовательского хранилища <<user\_storage>>}{68}{subsubsection.4.2.5}%
+\contentsline {subsubsection}{\numberline {4.2.6}Доменный модуль тренировок <<training.routes.js>>, <<training.service.js>>}{69}{subsubsection.4.2.6}%
+\contentsline {subsubsection}{\numberline {4.2.7}Модуль социальной ленты}{71}{subsubsection.4.2.7}%
+\contentsline {subsection}{\numberline {4.3}Сводная спецификация REST API}{71}{subsection.4.3}%
+\contentsline {subsection}{\numberline {4.4}Обработка ошибок и отказоустойчивость}{74}{subsection.4.4}%
+\contentsline {subsection}{\numberline {4.5}Интеграционное и автоматизированное тестирование API}{74}{subsection.4.5}%
+\contentsline {subsubsection}{\numberline {4.5.1}Тестирование аутентификации и регистрации}{74}{subsubsection.4.5.1}%
+\contentsline {subsubsection}{\numberline {4.5.2}Тестирование профиля пользователя}{75}{subsubsection.4.5.2}%
+\contentsline {subsubsection}{\numberline {4.5.3}Тестирование пользовательского хранилища}{76}{subsubsection.4.5.3}%
+\contentsline {subsubsection}{\numberline {4.5.4}Тестирование социальной ленты}{77}{subsubsection.4.5.4}%
+\contentsline {subsubsection}{\numberline {4.5.5}Проверенные аспекты интеграционного тестирования}{78}{subsubsection.4.5.5}%
+\contentsline {subsection}{\numberline {4.6}Системное тестирование}{78}{subsection.4.6}%
+\contentsline {subsection}{\numberline {4.7}Сборка, конфигурация и развёртывание серверной подсистемы}{80}{subsection.4.7}%
+\contentsline {subsubsection}{\numberline {4.7.1}Локальная сборка}{80}{subsubsection.4.7.1}%
+\contentsline {subsubsection}{\numberline {4.7.2}Развёртывание на Render}{80}{subsubsection.4.7.2}%
+\contentsline {subsection}{\numberline {4.8}Детальная реализация ключевых алгоритмов}{81}{subsection.4.8}%
+\contentsline {subsubsection}{\numberline {4.8.1}Регистрация пользователя}{81}{subsubsection.4.8.1}%
+\contentsline {subsubsection}{\numberline {4.8.2}Агрегация социальной ленты}{82}{subsubsection.4.8.2}%
+\contentsline {subsubsection}{\numberline {4.8.3}Запись в пользовательское хранилище}{82}{subsubsection.4.8.3}%
+\contentsline {subsection}{\numberline {4.9}Соответствие клиентских модулей и серверных сервисов}{83}{subsection.4.9}%
+\contentsline {subsection}{\numberline {4.10}Матрица трассируемости требований технического задания}{84}{subsection.4.10}%
+\contentsline {subsection}{\numberline {4.11}Отладка, журналирование и типичные ошибки}{85}{subsection.4.11}%
+\contentsline {subsection}{\numberline {4.12}Расширенное тестирование граничных случаев}{85}{subsection.4.12}%
+\contentsline {subsection}{\numberline {4.13}Каталог SQL-запросов серверной подсистемы}{86}{subsection.4.13}%
+\contentsline {subsection}{\numberline {4.14}Фрагменты кода обработчиков социальных операций}{87}{subsection.4.14}%
+\contentsline {section}{ЗАКЛЮЧЕНИЕ}{89}{section*.27}%
+\contentsline {section}{СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ}{90}{Item.55}%
+\contentsline {section}{ПРИЛОЖЕНИЕ А\ Представление графического материала}{97}{section*.29}%
+\contentsline {section}{ПРИЛОЖЕНИЕ Б\ Фрагменты исходного кода серверной подсистемы}{108}{section*.40}%
+\contentsline {section}{На отдельных листах (CD-RW в прикрепленном конверте)}{125}{lstnumber.-31.54}%
