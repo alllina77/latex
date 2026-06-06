@@ -1,0 +1,807 @@
+\section{Рабочий проект}
+\subsection{Классы, используемые при разработке сайта}
+
+
+Серверная подсистема реализована как один долгоживущий процесс Node.js без выделения отдельных микросервисов, но внутри процесса выполнена модульная декомпозиция по bounded context: аутентификация, профиль, пользовательское хранилище, тренировки и социальная лента вынесены в самостоятельные файлы маршрутов. Такой подход сохраняет простоту учебного проекта и одновременно демонстрирует промышленный принцип разделения ответственности.
+
+Порядок инициализации при старте:
+\begin{enumerate}
+	\item Загрузка \texttt{dotenv} из каталога \texttt{backend} и проверка обязательных переменных \texttt{DATABASE\_URL}, \texttt{JWT\_SECRET}.
+	\item Применение SQL-миграций через функцию \texttt{initDb()} из \texttt{db.js}.
+	\item Создание Express-приложения функцией \texttt{createApp()} из \texttt{app.js}.
+	\item Подключение middleware, маршрутов API и fallback-обработчика для SPA.
+	\item Запуск \texttt{app.listen(PORT)} только после успешной инициализации базы данных.
+\end{enumerate}
+
+\subsection{Спецификация модулей серверной части}
+
+Ниже приведена спецификация модулей: для каждого модуля указываются функции, маршруты или таблицы БД, входные и выходные данные, а также особенности реализации.
+
+\subsubsection{Модуль доступа к данным <<db.js>>}
+
+Модуль инкапсулирует работу с PostgreSQL через единый пул соединений \texttt{pg.Pool}. Для обычной работы используется \texttt{DATABASE\_URL}, а для применения миграций может быть задана отдельная переменная \texttt{DATABASE\_MIGRATION\_URL}. Режим SSL включается при \texttt{PG\_SSL=true}, \texttt{NODE\_ENV=production} или \texttt{sslmode=require} в URL.
+
+Экспортируемые функции модуля представлены в таблице~\ref{tab:rp-db-funcs}.
+
+\begin{xltabular}{\textwidth}{|p{2.8cm}|p{2.6cm}|X|}
+	\caption{Функции модуля \texttt{db.js}\label{tab:rp-db-funcs}}\\ \hline
+	\centrow Функция & \centrow Тип & \centrow Описание \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-db-funcs}}
+	\centrow Функция & \centrow Тип & \centrow Описание \\ \hline
+	\finishhead
+	\texttt{run(sql, params)} & асинхронная & Выполняет SQL-команду; возвращает \texttt{rowCount}, \texttt{rows}, \texttt{lastID} (из \texttt{RETURNING id}). \\ \hline
+	\texttt{get(sql, params)} & асинхронная & Возвращает первую строку результата или \texttt{null}. \\ \hline
+	\texttt{all(sql, params)} & асинхронная & Возвращает массив всех строк. \\ \hline
+	\texttt{withTransaction (work)} & асинхронная & Выполняет набор запросов атомарно в \texttt{BEGIN}/\texttt{COMMIT}; при ошибке выполняет \texttt{ROLLBACK}. \\ \hline
+	\texttt{initDb()} & асинхронная & Применяет SQL-миграции из каталога \texttt{src/migrations} и ведёт журнал \texttt{schema\_migrations}. \\ \hline
+\end{xltabular}
+
+Создаваемые при инициализации сущности базы данных представлены в таблице~\ref{tab:rp-db-tables}.
+
+\begin{xltabular}{\textwidth}{|p{3.4cm}|p{3.2cm}|X|}
+	\caption{Таблицы, инициализируемые функцией \texttt{initDb}\label{tab:rp-db-tables}}\\ \hline
+	\centrow Таблица & \centrow Связи & \centrow Назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-db-tables}}
+	\centrow Таблица & \centrow Связи & \centrow Назначение \\ \hline
+	\finishhead
+	\texttt{users} & PK \texttt{id} & Учётные записи: логин, хэш пароля, время регистрации. \\ \hline
+	\texttt{user\_profiles} & FK \texttt{user\_id} $\rightarrow$ \texttt{users} & Профиль: ФИО, антропометрия, цели, аватар. \\ \hline
+	\texttt{user\_storage} & FK \texttt{user\_id}; UNIQUE(\texttt{user\_id}, \texttt{key}) & Произвольные JSON-данные клиента по ключам. \\ \hline
+	\texttt{social\_posts} & PK \texttt{id} (TEXT) & Публикации ленты. \\ \hline
+	\texttt{social\_comments} & FK \texttt{post\_id} & Комментарии к постам. \\ \hline
+	\texttt{social\_likes} & FK \texttt{post\_id} & Лайки (логин + пост). \\ \hline
+	\texttt{social\_reactions} & FK \texttt{post\_id} & Эмодзи-реакции. \\ \hline
+	\texttt{training\_plans} & FK \texttt{user\_id}; JSONB \texttt{days} & Серверное хранение планов тренировок. \\ \hline
+	\texttt{training\_workouts} & FK \texttt{user\_id}; индекс по дате & Журнал выполненных упражнений и подходов. \\ \hline
+	\texttt{schema\_migrations} & PK \texttt{id} & Журнал применённых миграций БД. \\ \hline
+\end{xltabular}
+
+Фрагмент инициализации пула соединений и функции \texttt{run} модуля \texttt{db.js} представлен на рисунке~\ref{fig:rp-db-run}.
+
+\begin{figure}[H]
+	\centering
+	\begin{lstlisting}[language=Java]
+		pool = new Pool({
+			connectionString: getDatabaseUrl(),
+			ssl: useSsl ? { rejectUnauthorized } : false,
+			max: Number(process.env.PG_POOL_MAX || 3),
+			keepAlive: true,
+		});
+		
+		async function run(sql, params = [], client) {
+			const result = await query(sql, params, client);
+			return {
+				rowCount: result.rowCount,
+				rows: result.rows,
+				lastID: result.rows?.[0]?.id,
+			};
+		}
+	\end{lstlisting}
+	\caption{Фрагмент модуля \texttt{db.js}: пул соединений и функция \texttt{run}}
+	\label{fig:rp-db-run}
+\end{figure}
+
+\subsubsection{Конвейер middleware Express}
+
+Middleware подключается до регистрации маршрутов API в строго фиксированном порядке (таблица~\ref{tab:rp-middleware}).
+
+\begin{xltabular}{\textwidth}{|p{1.2cm}|p{3.6cm}|X|}
+	\caption{Конвейер middleware серверного приложения\label{tab:rp-middleware}}\\ \hline
+	\centrow № & \centrow Компонент & \centrow Поведение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-middleware}}
+	\centrow № & \centrow Компонент & \centrow Поведение \\ \hline
+	\finishhead
+	1 & \texttt{trust proxy} & Учёт заголовков прокси (Render, nginx) для IP и rate limit. \\ \hline
+	2 & \texttt{helmet} & Базовые заголовки безопасности; \texttt{crossOriginResourcePolicy: false} для статики. \\ \hline
+	3 & \texttt{cors} & Разрешённые источники из \texttt{CORS\_ORIGIN} или <<*>>. \\ \hline
+	4 & \texttt{express.json} & Парсинг JSON, лимит 1\,Мб на тело запроса. \\ \hline
+	5 & \texttt{globalLimiter} & Общее ограничение до 300 запросов за 15 минут. \\ \hline
+	6 & \texttt{express.static} & Раздача каталога SPA (\texttt{ДИПЛОМ 2}). \\ \hline
+	7 & Маршруты API & Обработчики \texttt{/api/*} и \texttt{/health}. \\ \hline
+	8 & \texttt{app.get("*")} & Fallback: \texttt{213223232.html} для клиентских путей. \\ \hline
+	9 & Error handler & 4-аргументный middleware: JSON \texttt{\{error\}} и код 500. \\ \hline
+\end{xltabular}
+
+\subsubsection{Модуль аутентификации и управления сеансом}
+
+Модуль реализует регистрацию, вход, выдачу JWT и проверку токена на защищённых маршрутах. Состояние сеанса на сервере не хранится (stateless): идентификация на каждом запросе выполняется по подписи JWT.
+
+Вспомогательные функции модуля аутентификации представлены в таблице~\ref{tab:rp-auth-funcs}, а маршруты модуля --- в таблице~\ref{tab:rp-auth-routes}.
+
+\begin{xltabular}{\textwidth}{|p{3.6cm}|X|}
+	\caption{Функции модуля аутентификации\label{tab:rp-auth-funcs}}\\ \hline
+	\centrow Функция & \centrow Описание \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-auth-funcs}}
+	\centrow Функция & \centrow Описание \\ \hline
+	\finishhead
+	\texttt{createToken(user)} & Подписывает JWT с \texttt{userId}, \texttt{username}; срок -- \texttt{JWT\_EXPIRES\_IN} (по умолчанию 12h). \\ \hline
+	\texttt{authMiddleware} & Извлекает Bearer-токен; при ошибке -- 401 JSON. \\ \hline
+	\texttt{authLimiter} & Не более 60 запросов / 15 мин на IP для register и login. \\ \hline
+	\texttt{buildProfilePayload} & Нормализация полей профиля из тела запроса регистрации. \\ \hline
+\end{xltabular}
+
+\begin{xltabular}{\textwidth}{|p{4.4cm}|p{2cm}|X|}
+	\caption{Маршруты модуля аутентификации\label{tab:rp-auth-routes}}\\ \hline
+	\centrow Маршрут & \centrow Код & \centrow Условия и результат \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-auth-routes}}
+	\centrow Маршрут & \centrow Код & \centrow Условия и результат \\ \hline
+	\finishhead
+	\texttt{POST /api/auth/register} & 201 & Валидация; bcrypt; INSERT users + profiles; JWT. \\ \hline
+	& 400 & Короткий логин/пароль, пустые поля профиля, неверный пол. \\ \hline
+	& 409 & Логин уже занят. \\ \hline
+	\texttt{POST /api/auth/login} & 200 & Верные учётные данные; JWT в теле. \\ \hline
+	& 401 & Единое сообщение <<Неверный логин или пароль>>. \\ \hline
+	\texttt{GET /api/auth/me} & 200 & JWT; объединённые \texttt{user} + \texttt{profile}. \\ \hline
+	& 404 & Пользователь удалён из БД. \\ \hline
+\end{xltabular}
+
+Правила валидации при регистрации сведены в таблицу~\ref{tab:rp-auth-validation}.
+
+\begin{xltabular}{\textwidth}{|p{3.2cm}|X|}
+	\caption{Правила валидации регистрации\label{tab:rp-auth-validation}}\\ \hline
+	\centrow Поле / правило & \centrow Условие \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-auth-validation}}
+	\centrow Поле / правило & \centrow Условие \\ \hline
+	\finishhead
+	\texttt{username} & Не короче 3 символов после trim. \\ \hline
+	\texttt{password} & Не короче 8 символов, содержит букву и цифру. \\ \hline
+	\texttt{firstName}, \texttt{lastName} & Обязательны (непустые после trim). \\ \hline
+	\texttt{birthDate} & Обязателен. \\ \hline
+	\texttt{gender} & Только \texttt{male} или \texttt{female}. \\ \hline
+	Уникальность логина & SELECT по \texttt{username}; при наличии -- 409. \\ \hline
+\end{xltabular}
+
+На рисунке~\ref{fig:seqregister} показана диаграмма последовательности успешной регистрации.
+
+\begin{figure}[H]
+	\centering
+	\includegraphics[width=0.98\textwidth]{images/seq_register}
+	\caption{Диаграмма последовательности: регистрация пользователя}
+	\label{fig:seqregister}
+\end{figure}
+
+Фрагмент middleware аутентификации и выдачи JWT представлен на рисунке~\ref{fig:rp-auth}.
+
+\begin{figure}[H]
+	\centering
+	\begin{lstlisting}[language=Java]
+		function authMiddleware(req, res, next) {
+			const [, token] = (req.headers.authorization || "").split(" ");
+			if (!token) { res.status(401).json({ error: "Unauthorized" }); return; }
+			try {
+				req.user = jwt.verify(token, JWT_SECRET);
+				next();
+			} catch (_err) {
+				res.status(401).json({ error: "Invalid token" });
+			}
+		}
+	\end{lstlisting}
+	\caption{Фрагмент \texttt{authMiddleware} и выдачи JWT}
+	\label{fig:rp-auth}
+\end{figure}
+
+\subsubsection{Модуль профиля пользователя}
+
+Профиль хранится в таблице \texttt{user\_profiles} в соотношении 1:1 с \texttt{users}. API использует camelCase в JSON; в БД -- snake\_case. Соответствие полей приведено в таблице~\ref{tab:rp-profile-fields}.
+
+\renewcommand{\arraystretch}{0.88}
+\begin{xltabular}{\textwidth}{|p{3.6cm}|p{3.4cm}|X|}
+	\caption{Соответствие полей API и таблицы \texttt{user\_profiles}\label{tab:rp-profile-fields}}\\ \hline
+	\centrow JSON (API) & \centrow Столбец БД & \centrow Смысл \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-profile-fields}}
+	\centrow JSON (API) & \centrow Столбец БД & \centrow Смысл \\ \hline
+	\finishhead
+	\texttt{firstName} & \texttt{first\_name} & Имя. \\ \hline
+	\texttt{lastName} & \texttt{last\_name} & Фамилия. \\ \hline
+	\texttt{middleName} & \texttt{middle\_name} & Отчество. \\ \hline
+	\texttt{birthDate} & \texttt{birth\_date} & Дата рождения (строка ДД.ММ.ГГГГ). \\ \hline
+	\texttt{gender} & \texttt{gender} & Пол. \\ \hline
+	\texttt{heightCm} & \texttt{height\_cm} & Рост, см. \\ \hline
+	\texttt{weightKg} & \texttt{weight\_kg} & Масса, кг. \\ \hline
+	\texttt{targetWeightKg} & \texttt{target\_weight\_kg} & Целевая масса. \\ \hline
+	\texttt{activityLevel} & \texttt{activity\_level} & Уровень активности. \\ \hline
+	\texttt{fitnessGoal} & \texttt{fitness\_goal} & Цель тренировок. \\ \hline
+	\texttt{city}, \texttt{phone} & одноимённые & Контакты. \\ \hline
+	\texttt{emergencyContact} & \texttt{emergency\_contact} & Экстренный контакт. \\ \hline
+	\texttt{medicalNotes} & \texttt{medical\_notes} & Примечания. \\ \hline
+	\texttt{avatarUrl} & \texttt{avatar\_url} & Ссылка на аватар (до 2048 символов). \\ \hline
+\end{xltabular}
+\renewcommand{\arraystretch}{1.0}
+
+Маршрут \texttt{PUT /api/profile} выполняет upsert основных полей профиля. Для аватара предусмотрен отдельный маршрут \texttt{POST /api/profile/avatar}: он принимает ссылку \texttt{avatarUrl}, проверяет её наличие и ограничение длины до 2048 символов. Такое разделение снижает риск случайного изменения аватара при обновлении антропометрических данных.
+
+\subsubsection{Модуль пользовательского хранилища <<user\_storage>>}
+
+Модуль реализует серверную синхронизацию данных клиентских модулей, не выделенных в отдельные таблицы. Каждая запись -- пара (\texttt{user\_id}, \texttt{key}), поле \texttt{value\_json} типа JSONB и номер версии \texttt{version}. Версионирование используется для обнаружения конфликтов при сохранении: клиент может передать заголовок \texttt{If-Match}, и при несовпадении версии сервер вернёт 409.
+
+Типовые ключи, используемые клиентом, представлены в таблице~\ref{tab:rp-storage-keys}.
+
+\begin{xltabular}{\textwidth}{|p{4.8cm}|X|}
+	\caption{Типовые ключи \texttt{user\_storage}\label{tab:rp-storage-keys}}\\ \hline
+	\centrow Ключ & \centrow Содержимое \texttt{value\_json} \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-storage-keys}}
+	\centrow Ключ & \centrow Содержимое \\ \hline
+	\finishhead
+	\texttt{trainingPlans\_v3} & Массив планов, дней, упражнений (клиентский модуль тренировок). \\ \hline
+	\texttt{trainingWorkouts\_v4} & Журнал выполненных упражнений по планам. \\ \hline
+	\texttt{nutritionEntries\_v1} & Записи дневника питания по дням. \\ \hline
+	\texttt{nutritionCustomProducts\_v1} & Пользовательские продукты для модуля питания. \\ \hline
+	\texttt{nutritionCustomMeals\_v1} & Пользовательские приёмы пищи. \\ \hline
+	\texttt{avatarSettings\_v1} & Настройки модуля <<Аватар>> (уровень, опыт). \\ \hline
+	\texttt{psychologyCheckins\_v1} & Записи раздела <<Поддержка>>. \\ \hline
+	\texttt{uiTheme\_v1} & Тема оформления (светлая / тёмная). \\ \hline
+\end{xltabular}
+
+Операции модуля пользовательского хранилища представлены в таблице~\ref{tab:rp-storage-ops}.
+
+\begin{xltabular}{\textwidth}{|p{4.6cm}|p{2cm}|X|}
+	\caption{Операции модуля \texttt{user\_storage}\label{tab:rp-storage-ops}}\\ \hline
+	\centrow Маршрут & \centrow Код & \centrow SQL / поведение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-storage-ops}}
+	\centrow Маршрут & \centrow Код & \centrow Поведение \\ \hline
+	\finishhead
+	\texttt{GET /api/storage} & 200 & SELECT всех ключей пользователя; объект \texttt{items}. \\ \hline
+	\texttt{PUT /api/storage/:key} & 200 & Проверка ключа; INSERT или UPDATE по UNIQUE(\texttt{user\_id}, \texttt{key}); возврат новой версии. \\ \hline
+	\texttt{DELETE /api/storage/:key} & 200 & DELETE строки; пустой ключ -- 400. \\ \hline
+\end{xltabular}
+
+На рисунке~\ref{fig:seqstorage} -- сохранение плана тренировок после действия пользователя в разделе <<Тренировки>>.
+
+\begin{figure}[H]
+	\centering
+	\includegraphics[width=0.98\textwidth]{images/seq_storage}
+	\caption{Диаграмма последовательности: запись в \texttt{user\_storage}}
+	\label{fig:seqstorage}
+\end{figure}
+
+\subsubsection{Доменный модуль тренировок <<training.routes.js>>, <<training.service.js>>}
+
+Доменная подсистема тренировок вынесена в отдельный bounded context: маршруты находятся в \texttt{backend/src/routes/training.routes.js}, а предметная валидация и расчёт аналитики -- в \texttt{backend/src/services/training.service.js}. Это ключевое усиление серверной части: сервер не только синхронизирует JSON клиента, но и хранит сущности <<план тренировок>>, <<выполненное упражнение>>, <<подход>>, <<нагрузка>>, <<аналитика прогресса>>.
+
+Маршруты доменной подсистемы тренировок представлены в таблице~\ref{tab:rp-workout-api}.
+
+\begin{xltabular}{\textwidth}{|p{5cm}|p{1.8cm}|X|}
+	\caption{API подсистемы тренировок\label{tab:rp-workout-api}}\\ \hline
+	\centrow Маршрут & \centrow Код & \centrow Назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-workout-api}}
+	\centrow Маршрут & \centrow Код & \centrow Назначение \\ \hline
+	\finishhead
+	\texttt{GET /api/training/plans} & 200 & Список планов пользователя из \texttt{training\_plans}. \\ \hline
+	\texttt{POST /api/training/plans} & 201 & Создание или обновление плана; поле \texttt{days} хранится как JSONB. \\ \hline
+	\texttt{DELETE /api/training/plans/:id} & 200 & Удаление только собственного плана пользователя. \\ \hline
+	\texttt{GET /api/training/workouts} & 200 & Журнал упражнений с фильтрами \texttt{from}, \texttt{to}. \\ \hline
+	\texttt{POST /api/training/workouts} & 201 & Сохранение выполненного упражнения и подходов. \\ \hline
+	\texttt{GET /api/training/analytics} & 200 & Аналитика по упражнениям и группам мышц. \\ \hline
+	\texttt{GET /api/training/stats} & 200 & Сводка: число тренировок, подходов и общий тоннаж. \\ \hline
+\end{xltabular}
+
+Клиент (\texttt{app.js}) по-прежнему использует локальные ключи \texttt{trainingPlans\_v3} и \texttt{trainingWorkouts\_v4} для быстрого интерфейса, но сервер теперь имеет собственные таблицы \texttt{training\_plans} и \texttt{training\_workouts}. За счёт этого данные можно валидировать, агрегировать и тестировать независимо от состояния браузера.
+
+\subsubsection{Модуль социальной ленты}
+
+Социальный модуль обеспечивает общую ленту для всех пользователей инсталляции. Автор поста и комментария хранится как текстовый логин (\texttt{username}), без FK на \texttt{users.id} -- это упрощает схему, но требует согласованности логинов при отображении аватаров (подгрузка через JOIN по \texttt{username}).
+
+Маршруты модуля социальной ленты представлены в таблице~\ref{tab:rp-social-routes}.
+
+\renewcommand{\arraystretch}{0.9}
+\begin{xltabular}{\textwidth}{|p{5.2cm}|p{1.8cm}|X|}
+	\caption{Маршруты модуля социальной ленты\label{tab:rp-social-routes}}\\ \hline
+	\centrow Маршрут & \centrow Код & \centrow Описание \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-social-routes}}
+	\centrow Маршрут & \centrow Код & \centrow Описание \\ \hline
+	\finishhead
+	\texttt{GET /api/social/posts} & 200 & До 200 постов, агрегированный JSON. \\ \hline
+	\texttt{POST /api/social/posts} & 201 & Тело \texttt{\{content\}}; id через \texttt{uid("post")}. \\ \hline
+	\texttt{POST .../comments} & 200 & Текст комментария; проверка существования поста. \\ \hline
+	\texttt{POST .../like} & 200 & Toggle лайка; синхронизация с реакцией <<сердце>>. \\ \hline
+	\texttt{POST .../react} & 200 & Toggle emoji из фиксированного набора (сердце, огонь, мышцы, дизлайк). \\ \hline
+	\texttt{POST .../pin} & 200 & Переключение \texttt{pinned} у поста автора. \\ \hline
+\end{xltabular}
+\renewcommand{\arraystretch}{1.0}
+
+Алгоритм \texttt{fetchSocialPosts} включает следующие этапы:
+\begin{enumerate}
+	\item Выборка постов командой \texttt{SELECT ... ORDER BY pinned DESC, created\_at DESC LIMIT 200}.
+	\item Пакетные запросы лайков, реакций и комментариев с условием \texttt{post\_id = ANY(\$1::text[])}.
+	\item Сборка результатов в ассоциативный массив по \texttt{post\_id}.
+	\item Выборка аватаров: \texttt{users} JOIN \texttt{user\_profiles} с условием \texttt{username = ANY(...)}.
+\end{enumerate}
+
+\subsection{Сводная спецификация REST API}
+
+Полный перечень конечных точек серверной подсистемы приведён в таблице~\ref{tab:rp-api-full}. Формат успешных ответов и примеры JSON детализированы в техническом проекте (раздел~3); в рабочем проекте зафиксированы условия доступа и коды ошибок.
+
+\begin{xltabular}{\textwidth}{|p{4.6cm}|c|p{2.4cm}|X|}
+	\caption{Сводная спецификация REST API серверной подсистемы\label{tab:rp-api-full}}\\ \hline
+	\centrow Метод и путь & \centrow JWT & \centrow Успех & \centrow Назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-api-full}}
+	\centrow Метод и путь & \centrow JWT & \centrow Успех & \centrow Назначение \\ \hline
+	\finishhead
+	\texttt{GET /health} & нет & 200 & Проверка доступности процесса. \\ \hline
+	\texttt{POST /api/auth/register} & нет & 201 & Регистрация + профиль + токен. \\ \hline
+	\texttt{POST /api/auth/login} & нет & 200 & Вход, выдача токена. \\ \hline
+	\texttt{GET /api/auth/me} & да & 200 & Текущий пользователь и профиль. \\ \hline
+	\texttt{GET /api/profile} & да & 200 & Только профиль. \\ \hline
+	\texttt{PUT /api/profile} & да & 200 & Upsert профиля. \\ \hline
+	\texttt{POST /api/profile/avatar} & да & 200 & Сохранение ссылки на аватар. \\ \hline
+	\texttt{GET /api/storage} & да & 200 & Все ключи хранилища. \\ \hline
+	\texttt{PUT /api/storage/:key} & да & 200 & Запись значения по ключу. \\ \hline
+	\texttt{DELETE /api/storage/:key} & да & 200 & Удаление ключа. \\ \hline
+	\texttt{GET /api/training/plans} & да & 200 & Планы тренировок пользователя. \\ \hline
+	\texttt{POST /api/training/plans} & да & 201 & Создание / обновление плана. \\ \hline
+	\texttt{DELETE /api/training/plans/:id} & да & 200 & Удаление плана. \\ \hline
+	\texttt{GET /api/training/workouts} & да & 200 & Журнал упражнений. \\ \hline
+	\texttt{POST /api/training/workouts} & да & 201 & Сохранение упражнения с подходами. \\ \hline
+	\texttt{GET /api/training/analytics} & да & 200 & Динамика по упражнениям и мышцам. \\ \hline
+	\texttt{GET /api/training/stats} & да & 200 & Общие показатели тренировок. \\ \hline
+	\texttt{GET /api/social/posts} & да & 200 & Лента. \\ \hline
+	\texttt{POST /api/social/posts} & да & 201 & Новый пост. \\ \hline
+	\texttt{POST /api/social/posts/:id/ comments} & да & 200 & Комментарий. \\ \hline
+	\texttt{POST /api/social/posts/:id/like} & да & 200 & Лайк / снятие. \\ \hline
+	\texttt{POST /api/social/posts/:id/react} & да & 200 & Реакция / снятие. \\ \hline
+	\texttt{POST /api/social/posts/:id/pin} & да & 200 & Закрепление. \\ \hline
+\end{xltabular}
+
+Унифицированные ответы об ошибках представлены в таблице~\ref{tab:rp-http-errors}.
+
+\begin{xltabular}{\textwidth}{|c|p{4.2cm}|X|}
+	\caption{Коды HTTP и сообщения об ошибках API\label{tab:rp-http-errors}}\\ \hline
+	\centrow Код & \centrow Тип ситуации & \centrow Тело ответа (пример) \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-http-errors}}
+	\centrow Код & \centrow Ситуация & \centrow Пример \\ \hline
+	\finishhead
+	400 & Ошибка валидации & \texttt{\{"error": "Пустой текст"\}} \\ \hline
+	401 & Нет / неверный JWT & \texttt{\{"error": "Unauthorized"\}} или единое сообщение при входе. \\ \hline
+	404 & Сущность не найдена & \texttt{\{"error": "Пост не найден"\}} \\ \hline
+	409 & Занятый логин / конфликт версии & \texttt{\{"error": "Пользователь уже существует"\}} или сообщение о конфликте \texttt{If-Match}. \\ \hline
+	429 & Rate limit & \texttt{\{"error": "Слишком много попыток..."\}} \\ \hline
+	500 & Исключение сервера & \texttt{\{"error": "Внутренняя ошибка сервера"\}} \\ \hline
+\end{xltabular}
+
+\subsection{Обработка ошибок и отказоустойчивость}
+
+Асинхронные обработчики обёрнуты в \texttt{asyncHandler}, передающий отклонённые промисы в центральный обработчик ошибок Express. Клиенту не возвращается stack trace -- только поле \texttt{error} в JSON. Логирование выполняется через \texttt{console.error} на сервере.
+
+При недоступности БД на этапе \texttt{initDb} вызывается \texttt{process.exit(1)} -- сервер не переходит в состояние <<слушает порт>>, что предотвращает приём запросов без рабочей персистентности.
+
+\subsection{Интеграционное и автоматизированное тестирование API}
+
+Помимо ручной проверки (Postman, браузер) реализован набор автоматизированных тестов на встроенном модуле Node.js \texttt{node:test} и библиотеке Supertest (каталог \texttt{backend/src/tests}). Запуск: \texttt{npm test} в каталоге \texttt{backend}. Тесты покрывают: \texttt{/health}, регистрацию и вход, профиль, \texttt{user\_storage}, доменные маршруты \texttt{/api/training/*}, социальную ленту и утилиты валидации.
+
+Интеграционные сценарии по подсистемам сведены в таблицы~\ref{tab:rp-test-auth}--\ref{tab:rp-test-social}.
+
+\subsubsection{Тестирование аутентификации и регистрации}
+
+Тесты модуля аутентификации и регистрации представлены в таблице~\ref{tab:rp-test-auth}.
+
+\begin{xltabular}{\textwidth}{|p{4.4cm}|p{4.6cm}|X|}
+	\caption{Тесты аутентификации\label{tab:rp-test-auth}}\\ \hline
+	\centrow Тест & \centrow Входные данные & \centrow Ожидаемый результат \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-test-auth}}
+	\centrow Тест & \centrow Входные данные & \centrow Ожидаемый результат \\ \hline
+	\finishhead
+	\texttt{test\_health\_ok} & \texttt{GET /health} & Код 200; \texttt{ok: true}. \\ \hline
+	\texttt{test\_register\_valid} & \texttt{POST /api/auth/register}, валидное тело & Код 201; поле \texttt{token}; \texttt{user.id}. \\ \hline
+	\texttt{test\_register\_short\_user} & username <<ab>>, пароль 6+ & Код 400. \\ \hline
+	\texttt{test\_register\_weak\_pass} & пароль без буквы/цифры или короче 8 символов & Код 400. \\ \hline
+	\texttt{test\_register\_no\_profile} & без \texttt{firstName} & Код 400. \\ \hline
+	\texttt{test\_register\_bad\_gender} & \texttt{gender: "other"} & Код 400. \\ \hline
+	\texttt{test\_register\_duplicate} & повтор того же username & Код 409. \\ \hline
+	\texttt{test\_login\_valid} & верный логин и пароль & Код 200; JWT. \\ \hline
+	\texttt{test\_login\_wrong\_pass} & неверный пароль & Код 401; единый текст ошибки. \\ \hline
+	\texttt{test\_login\_unknown\_user} & несуществующий логин & Код 401; тот же текст, что при неверном пароле. \\ \hline
+	\texttt{test\_me\_with\_token} & \texttt{GET /api/auth/me} + Bearer & Код 200; поля user и profile. \\ \hline
+	\texttt{test\_me\_no\_token} & без заголовка Authorization & Код 401. \\ \hline
+	\texttt{test\_me\_bad\_token} & Bearer <<invalid>> & Код 401; \texttt{Invalid token}. \\ \hline
+	\texttt{test\_rate\_limit} & $>$60 register/login за 15 мин & Код 429. \\ \hline
+\end{xltabular}
+
+\subsubsection{Тестирование профиля пользователя}
+
+Тесты модуля профиля пользователя представлены в таблице~\ref{tab:rp-test-profile}.
+
+\begin{xltabular}{\textwidth}{|p{4.6cm}|p{4.4cm}|X|}
+	\caption{Тесты профиля пользователя\label{tab:rp-test-profile}}\\ \hline
+	\centrow Тест & \centrow Входные данные & \centrow Ожидаемый результат \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-test-profile}}
+	\centrow Тест & \centrow Входные данные & \centrow Ожидаемый результат \\ \hline
+	\finishhead
+	\texttt{test\_profile\_get} & \texttt{GET /api/profile} + JWT & Код 200; объект profile. \\ \hline
+	\texttt{test\_profile\_put\_weight} & \texttt{PUT}, \texttt{weightKg: 76} & Код 200; \texttt{ok: true}. \\ \hline
+	\texttt{test\_profile\_get\_after} & повторный GET & \texttt{weight\_kg} = 76. \\ \hline
+	\texttt{test\_profile\_avatar} & \texttt{POST /api/profile/avatar}, \texttt{avatarUrl} & В профиле появляется новая ссылка. \\ \hline
+	\texttt{test\_profile\_avatar\_invalid} & пустой или слишком длинный \texttt{avatarUrl} & Код 400. \\ \hline
+	\texttt{test\_profile\_no\_auth} & GET без JWT & Код 401. \\ \hline
+\end{xltabular}
+
+\subsubsection{Тестирование пользовательского хранилища}
+
+Тесты пользовательского хранилища и доменной подсистемы тренировок представлены в таблице~\ref{tab:rp-test-storage}.
+
+\begin{xltabular}{\textwidth}{|p{4.8cm}|p{4.4cm}|X|}
+	\caption{Тесты пользовательского хранилища и подсистемы тренировок\label{tab:rp-test-storage}}\\ \hline
+	\centrow Тест & \centrow Входные данные & \centrow Ожидаемый результат \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-test-storage}}
+	\centrow Тест & \centrow Входные данные & \centrow Ожидаемый результат \\ \hline
+	\finishhead
+	\texttt{test\_storage\_put\_plan} & \texttt{PUT .../trainingPlans\_v3}, JSON плана & Код 200. \\ \hline
+	\texttt{test\_training\_plan\_save} & \texttt{POST /api/training/plans} & Код 201; возвращается \texttt{id}. \\ \hline
+	\texttt{test\_training\_workout\_save} & \texttt{POST /api/training/workouts} & Код 201; упражнение записано. \\ \hline
+	\texttt{test\_training\_analytics} & \texttt{GET /api/training/analytics} & Есть точки прогресса и нагрузка по мышцам. \\ \hline
+	\texttt{test\_training\_stats} & \texttt{GET /api/training/stats} & Суммы тренировок, подходов и тоннажа. \\ \hline
+	\texttt{test\_storage\_get\_plan} & \texttt{GET /api/storage} & В \texttt{items} есть ключ, \texttt{value} совпадает. \\ \hline
+	\texttt{test\_storage\_put\_nutrition} & ключ \texttt{nutritionEntries\_v1} & Код 200; запись в БД. \\ \hline
+	\texttt{test\_storage\_overwrite} & повторный PUT того же ключа & Увеличена \texttt{version}. \\ \hline
+	\texttt{test\_storage\_delete} & \texttt{DELETE .../test\_key} & Код 200; ключа нет в GET. \\ \hline
+	\texttt{test\_storage\_empty\_key} & \texttt{PUT .../} (пустой key) & Код 400. \\ \hline
+	\texttt{test\_storage\_isolation} & JWT пользователя B, ключ пользователя A & Данные B не содержат ключей A. \\ \hline
+\end{xltabular}
+
+\subsubsection{Тестирование социальной ленты}
+
+Тесты модуля социальной ленты представлены в таблице~\ref{tab:rp-test-social}.
+
+\begin{xltabular}{\textwidth}{|p{4.0cm}|p{4.6cm}|X|}
+	\caption{Тесты социальной ленты\label{tab:rp-test-social}}\\ \hline
+	\centrow Тест & \centrow Входные данные & \centrow Ожидаемый результат \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-test-social}}
+	\centrow Тест & \centrow Входные данные & \centrow Ожидаемый результат \\ \hline
+	\finishhead
+	\texttt{test\_post\_create} & \texttt{POST /api/social/posts}, content & Код 201; поле \texttt{id}. \\ \hline
+	\texttt{test\_post\_empty} & content = "" & Код 400. \\ \hline
+	\texttt{test\_posts\_list} & \texttt{GET /api/social/posts} & Массив posts содержит новый id. \\ \hline
+	\texttt{test\_comment\_add} & \texttt{POST .../comments} & Код 200; comment id. \\ \hline
+	\texttt{test\_comment\_no\_post} & id несуществующего поста & Код 404. \\ \hline
+	\texttt{test\_like\_toggle} & дважды \texttt{POST .../like} & \texttt{liked: true}, затем \texttt{false}. \\ \hline
+	\texttt{test\_react\_fire} & emoji <<огонь>> & \texttt{active: true}; в ленте массив реакций. \\ \hline
+	\texttt{test\_react\_invalid} & недопустимый emoji & Код 400. \\ \hline
+	\texttt{test\_pin\_toggle} & \texttt{POST .../pin} & \texttt{pinned} меняется на противоположное. \\ \hline
+	\texttt{test\_feed\_avatars} & пост от user с avatar & \texttt{authorAvatar} непустой в GET. \\ \hline
+\end{xltabular}
+
+\subsubsection{Проверенные аспекты интеграционного тестирования}
+
+По результатам выполнения тестов таблиц~\ref{tab:rp-test-auth}--\ref{tab:rp-test-social} подтверждено:
+\begin{itemize}
+	\item корректность кодов HTTP и формата JSON для всех маршрутов;
+	\item невозможность доступа к защищённым ресурсам без JWT;
+	\item изоляция данных пользователей по \texttt{user\_id} в profile и storage;
+	\item согласованность лайков и реакции <<сердце>>;
+	\item работоспособность upsert профиля и хранилища;
+	\item отдача SPA и ответ \texttt{/health} на развёрнутом экземпляре.
+\end{itemize}
+
+\subsection{Системное тестирование}
+
+Системное тестирование выполнялось через клиентское SPA в браузере (Chrome, Edge) при подключении к серверу Render. Проверялись следующие сквозные сценарии:
+\begin{enumerate}
+	\item Регистрация нового пользователя и автоматический переход в основной интерфейс.
+	\item Вход существующего пользователя и восстановление данных из \texttt{user\_storage}.
+	\item Создание плана тренировок и сохранение плана после перезагрузки страницы.
+	\item Запись в дневник питания и повторный вход в систему.
+	\item Публикация поста, добавление комментария и лайк от второго пользователя.
+	\item Смена темы оформления и сохранение настройки в хранилище.
+\end{enumerate}
+
+На рисунках~\ref{fig:api-health}--\ref{fig:api-social} представлены экраны клиента и примеры ответов API, подтверждающие согласованность клиентской и серверной частей.
+
+\begin{figure}[H]
+	\centering
+	\includegraphics[width=0.92\linewidth]{api_health.png}
+	\caption{Проверка \texttt{GET /health} на развёрнутом сервисе}
+	\label{fig:api-health}
+\end{figure}
+
+\begin{figure}[H]
+	\centering
+	\includegraphics[width=0.92\linewidth]{api_register.png}
+	\caption{Ответ API при регистрации (интеграционный тест)}
+	\label{fig:api-register}
+\end{figure}
+
+\begin{figure}[H]
+	\centering
+	\includegraphics[width=0.92\linewidth]{api_social.png}
+	\caption{Структура ответа ленты после публикации и реакций}
+	\label{fig:api-social}
+\end{figure}
+
+\subsection{Сборка, конфигурация и развёртывание серверной подсистемы}
+
+\subsubsection{Локальная сборка}
+
+Алгоритм сборки и запуска серверной подсистемы:
+\begin{enumerate}
+	\item Установить Node.js LTS и PostgreSQL.
+	\item Создать базу данных и пользователя, сформировать строку подключения \texttt{DATABASE\_URL}.
+	\item В каталоге \texttt{backend} создать файл \texttt{.env} с переменными окружения.
+	\item Выполнить команду \texttt{npm install} для установки зависимостей.
+	\item Выполнить команду \texttt{npm start} для запуска сервера.
+	\item Убедиться в выводе сообщения \texttt{Server started} и корректном ответе на запрос \texttt{/health}.
+\end{enumerate}
+
+Переменные окружения, задаваемые при сборке серверной подсистемы, представлены в таблице~\ref{tab:rp-env}.
+
+\begin{xltabular}{\textwidth}{|p{4.2cm}|p{2.2cm}|X|}
+	\caption{Переменные окружения при сборке\label{tab:rp-env}}\\ \hline
+	\centrow Переменная & \centrow Обяз. & \centrow Пример / назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-env}}
+	\centrow Переменная & \centrow Обяз. & \centrow Назначение \\ \hline
+	\finishhead
+	\texttt{DATABASE\_URL} & да & \texttt{postgresql://user:pass@host:5432/db} \\ \hline
+	\texttt{JWT\_SECRET} & да & Секретная строка $\geq$ 32 символов. \\ \hline
+	\texttt{JWT\_EXPIRES\_IN} & нет & \texttt{7d} \\ \hline
+	\texttt{PORT} & нет & \texttt{4000} \\ \hline
+	\texttt{CORS\_ORIGIN} & нет & URL фронтенда или <<*>> для разработки. \\ \hline
+	\texttt{PG\_SSL} & нет & \texttt{true} для облачной БД. \\ \hline
+\end{xltabular}
+
+\subsubsection{Развёртывание на Render}
+
+На платформе Render создан Web Service из репозитория: команда сборки \texttt{npm install}, команда старта \texttt{npm start}, корень --- \texttt{backend}. Подключена управляемая PostgreSQL; переменные окружения продублированы из таблицы~\ref{tab:rp-env}. Публичный URL: \url{https://fitness-life.onrender.com/}.
+
+Особенности эксплуатации на бесплатном тарифе:
+\begin{itemize}
+	\item <<засыпание>> процесса при простое и задержка 30--60\,с при первом запросе;
+	\item необходимость \texttt{PG\_SSL=true} при внешнем подключении к БД;
+	\item единый домен для API и статики упрощает CORS (same-origin для браузера).
+\end{itemize}
+
+Фрагмент запуска сервера после инициализации базы данных представлен на рисунке~\ref{fig:rp-start}.
+
+\begin{figure}[H]
+	\centering
+	\begin{lstlisting}[language=Java]
+		initDb()
+		.then(() => {
+			app.listen(PORT, () => {
+				console.log(`Server started: http://localhost:${PORT}`);
+			});
+		})
+		.catch((err) => {
+			console.error("DB init error:", err);
+			process.exit(1);
+		});
+	\end{lstlisting}
+	\caption{Фрагмент запуска сервера после инициализации базы данных}
+	\label{fig:rp-start}
+\end{figure}
+
+\subsection{Детальная реализация ключевых алгоритмов}
+
+\subsubsection{Регистрация пользователя}
+
+Обработчик \texttt{POST /api/auth/register} выполняет последовательность: валидация тела запроса $\rightarrow$ проверка уникальности логина $\rightarrow$ \texttt{bcrypt.hash} $\rightarrow$ \texttt{INSERT INTO users ... RETURNING id} $\rightarrow$ \texttt{INSERT INTO user\_profiles} $\rightarrow$ \texttt{createToken} $\rightarrow$ ответ 201. Фрагмент реализации регистрации представлен на рисунке~\ref{fig:rp-register}.
+
+\begin{figure}[H]
+	\centering
+	\begin{lstlisting}[language=Java]
+		const passwordHash = await bcrypt.hash(password, 10);
+		const result = await run(
+		"INSERT INTO users (username, password_hash, created_at) VALUES ($1, $2, $3) RETURNING id",
+		[username, passwordHash, createdAt]
+		);
+		const userId = result.lastID;
+		await run(`INSERT INTO user_profiles (...) VALUES ($1, ... $17)`, [...]);
+		const token = createToken({ id: userId, username });
+		res.status(201).json({ token, user: { ...user, firstName, lastName } });
+	\end{lstlisting}
+	\caption{Фрагмент обработчика регистрации: вставка пользователя и профиля}
+	\label{fig:rp-register}
+\end{figure}
+
+\subsubsection{Агрегация социальной ленты}
+
+Функция \texttt{fetchSocialPosts} минимизирует число round-trip к БД: вместо N+1 запросов на каждый пост используются три пакетных SELECT по массиву идентификаторов. Фрагмент сборки реакций представлен на рисунке~\ref{fig:rp-fetch-social}.
+
+\begin{figure}[H]
+	\centering
+	\begin{lstlisting}[language=Java]
+		const reactions = await all(
+		`SELECT post_id AS "postId", emoji, username FROM social_reactions
+		WHERE post_id = ANY($1::text[])`, [ids]);
+		reactions.forEach((r) => {
+			const post = byId.get(r.postId);
+			if (!post.reactions[r.emoji]) post.reactions[r.emoji] = [];
+			post.reactions[r.emoji].push(r.username);
+		});
+	\end{lstlisting}
+	\caption{Фрагмент функции \texttt{fetchSocialPosts}: сборка реакций}
+	\label{fig:rp-fetch-social}
+\end{figure}
+
+\subsubsection{Запись в пользовательское хранилище}
+
+Клиентский модуль тренировок (\texttt{app.js}) синхронизирует локальные ключи \texttt{trainingPlans\_v3} и \texttt{trainingWorkouts\_v4}, а также использует предметные маршруты \texttt{/api/training/*}. Для универсальных клиентских данных применяется \texttt{PUT /api/storage/:key}; обработчик проверяет допустимость ключа, сериализует значение в JSONB и увеличивает версию записи. Фрагмент обработчика записи в \texttt{user\_storage} представлен на рисунке~\ref{fig:rp-storage-put}.
+
+\begin{figure}[H]
+	\centering
+	\begin{lstlisting}[language=Java]
+		await run(`
+		INSERT INTO user_storage (user_id, key, value_json, version, updated_at)
+		VALUES ($1, $2, $3::jsonb, $4, NOW())
+		ON CONFLICT(user_id, key)
+		DO UPDATE SET value_json = EXCLUDED.value_json,
+		version = EXCLUDED.version,
+		updated_at = EXCLUDED.updated_at`,
+		[req.user.userId, key, JSON.stringify(value), nextVersion]);
+		res.json({ ok: true, version: nextVersion });
+	\end{lstlisting}
+	\caption{Фрагмент обработчика upsert в таблицу \texttt{user\_storage}}
+	\label{fig:rp-storage-put}
+\end{figure}
+
+\subsection{Соответствие клиентских модулей и серверных сервисов}
+
+Таблица~\ref{tab:rp-client-server} фиксирует связь разделов SPA с маршрутами API и ключами хранилища. Данная трассировка использовалась при интеграционном тестировании.
+
+\renewcommand{\arraystretch}{0.9}
+\begin{xltabular}{\textwidth}{|p{2.8cm}|p{3.8cm}|p{4.0cm}|X|}
+	\caption{Соответствие клиентских модулей и серверной подсистемы\label{tab:rp-client-server}}\\ \hline
+	\centrow Раздел SPA & \centrow Файл модуля & \centrow API / хранилище & \centrow Примечание \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-client-server}}
+	\centrow Раздел SPA & \centrow Модуль & \centrow API & \centrow Примечание \\ \hline
+	\finishhead
+	Авторизация & \texttt{auth.js} & \texttt{/api/auth/register}, \texttt{login} & JWT в \texttt{localStorage}. \\ \hline
+	Профиль & \texttt{app.js}, \texttt{auth.js} & \texttt{/api/profile}, \texttt{/api/auth/me}, \texttt{/api/profile/avatar} & Профиль и ссылка на аватар. \\ \hline
+	Тренировки & \texttt{app.js} & \texttt{trainingPlans\_v3}, \texttt{trainingWorkouts\_v4}, \texttt{/api/training/*} & Планы, журнал, аналитика и статистика. \\ \hline
+	Питание & \texttt{nutrition.module.js} & \texttt{nutritionEntries\_v1}, \texttt{nutritionCustom Products\_v1} & Дневник и пользовательские продукты. \\ \hline
+	Соц. сети & \texttt{social.module.js} & \texttt{/api/social/*} & Лента общая для инсталляции. \\ \hline
+	Поддержка & \texttt{psychology.module.js} & \texttt{psychologyCheckins\_v1} & Только storage. \\ \hline
+	Аватар & \texttt{avatar.module.js} & \texttt{avatarSettings\_v1} & XP на клиенте. \\ \hline
+	Тема UI & \texttt{app.js} & \texttt{uiTheme\_v1} & Синхронизация темы. \\ \hline
+\end{xltabular}
+\renewcommand{\arraystretch}{1.0}
+
+\subsection{Матрица трассируемости требований технического задания}
+
+Трассировка требований технического задания на реализацию и тесты представлена в таблице~\ref{tab:rp-trace}.
+
+\begin{xltabular}{\textwidth}{|X|p{4.2cm}|p{3.8cm}|}
+	\caption{Трассировка требований ТЗ на реализацию и тесты\label{tab:rp-trace}}\\ \hline
+	\centrow Требование ТЗ & \centrow Реализация (сервер) & \centrow Тест \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-trace}}
+	\centrow Требование ТЗ & \centrow Реализация & \centrow Тест \\ \hline
+	\finishhead
+	Регистрация и вход & \texttt{/api/auth/*}, bcrypt, JWT & \texttt{test\_register\_*}, \texttt{test\_login\_*} \\ \hline
+	Профиль пользователя & \texttt{user\_profiles}, PUT/GET profile & \texttt{test\_profile\_*} \\ \hline
+	Планы и журнал тренировок & \texttt{training\_plans}, \texttt{training\_workouts}, \texttt{/api/training/*} & \texttt{training.routes.test}, \texttt{training.service.test} \\ \hline
+	Дневник питания & \texttt{nutritionEntries\_v1} и связанные ключи питания & \texttt{storage.routes.test} \\ \hline
+	Социальная лента & таблицы \texttt{social\_*} & \texttt{test\_post\_*}, \texttt{test\_like\_*} \\ \hline
+	Безопасность & helmet, rate limit, параметры SQL & \texttt{test\_rate\_limit}, \texttt{test\_me\_no\_token} \\ \hline
+	Веб-клиент & \texttt{express.static}, fallback SPA & системный тест п.1--6 \\ \hline
+\end{xltabular}
+
+\subsection{Отладка, журналирование и типичные ошибки}
+
+В процессе разработки и развёртывания фиксировались типичные инциденты (таблица~\ref{tab:rp-debug}). Их описание включено в рабочий проект как практические рекомендации сопровождения.
+
+\begin{xltabular}{\textwidth}{|p{3.6cm}|p{4.4cm}|X|}
+	\caption{Типичные ошибки и способы устранения\label{tab:rp-debug}}\\ \hline
+	\centrow Симптом & \centrow Причина & \centrow Решение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-debug}}
+	\centrow Симптом & \centrow Причина & \centrow Решение \\ \hline
+	\finishhead
+	Процесс падает при старте & Нет \texttt{JWT\_SECRET} & Задать секрет в \texttt{.env} / Render. \\ \hline
+	DB init error & Неверный \texttt{DATABASE\_URL} & Проверить хост, порт, SSL. \\ \hline
+	401 на всех запросах & Истёк JWT / неверный заголовок & Повторный login; формат Bearer. \\ \hline
+	CORS error в браузере & \texttt{CORS\_ORIGIN} не совпадает & Указать URL фронтенда. \\ \hline
+	Пустая лента & Нет постов в БД & Создать пост через UI / API. \\ \hline
+	429 при регистрации & Сработал rate limit & Подождать 15 мин или сменить IP. \\ \hline
+	500 без деталей & Исключение в SQL / JSON & Смотреть логи Render / консоль. \\ \hline
+\end{xltabular}
+
+\subsection{Расширенное тестирование граничных случаев}
+
+Дополнительно к таблицам~\ref{tab:rp-test-auth}--\ref{tab:rp-test-social} выполнены проверки граничных условий (таблица~\ref{tab:rp-test-edge}).
+
+\begin{xltabular}{\textwidth}{|p{4.9cm}|p{4.6cm}|X|}
+	\caption{Тесты граничных случаев API\label{tab:rp-test-edge}}\\ \hline
+	\centrow Тест & \centrow Условие & \centrow Результат \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-test-edge}}
+	\centrow Тест & \centrow Условие & \centrow Результат \\ \hline
+	\finishhead
+	\texttt{test\_json\_huge} & тело $>$ 1 Мб & Отклонено парсером Express. \\ \hline
+	\texttt{test\_avatar\_invalid} & пустой или слишком длинный URL аватара & Код 400, данные профиля не портятся. \\ \hline
+	\texttt{test\_sql\_injection} & username \texttt{' OR 1=1--} & Параметризованный запрос; нет взлома. \\ \hline
+	\texttt{test\_concurrent\_storage} & 2 PUT одного ключа с \texttt{If-Match} & При устаревшей версии возвращается 409. \\ \hline
+	\texttt{test\_feed\_limit} & $>$ 200 постов в БД & В ответе не более 200. \\ \hline
+	\texttt{test\_pin\_not\_author} & pin чужого поста & 403: закреплять может только автор. \\ \hline
+	\texttt{test\_delete\_storage\_missing} & DELETE несуществующего ключа & 200 (идемпотентность). \\ \hline
+	\texttt{test\_static\_spa} & GET /несуществующий/путь & HTML главной страницы. \\ \hline
+\end{xltabular}
+
+\subsection{Каталог SQL-запросов серверной подсистемы}
+
+В таблице~\ref{tab:rp-sql} сведены основные SQL-команды, используемые в \texttt{routes/*}, \texttt{services/*} и \texttt{db.js}. Все запросы параметризованы; подстановка значений в текст запроса строковой конкатенацией не применяется.
+
+\renewcommand{\arraystretch}{0.85}
+\begin{xltabular}{\textwidth}{|p{2.6cm}|p{4.8cm}|X|}
+	\caption{Каталог SQL-запросов\label{tab:rp-sql}}\\ \hline
+	\centrow Подсистема & \centrow Операция & \centrow SQL (сокращённо) \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:rp-sql}}
+	\centrow Подсистема & \centrow Операция & \centrow SQL \\ \hline
+	\finishhead
+	initDb & DDL & применение файлов \texttt{001\_init.sql}, \texttt{002\_upgrade\_training\_and\_profile.sql}. \\ \hline
+	auth & SELECT & \texttt{SELECT id FROM users WHERE username = \$1}. \\ \hline
+	auth & INSERT & \texttt{INSERT INTO users (...) RETURNING id}. \\ \hline
+	auth & SELECT & \texttt{SELECT id, username, password\_hash FROM users WHERE username = \$1}. \\ \hline
+	profile & INSERT/UPSERT & \texttt{INSERT INTO user\_profiles ... ON CONFLICT DO UPDATE}. \\ \hline
+	profile & SELECT & \texttt{SELECT ... FROM user\_profiles WHERE user\_id = \$1}. \\ \hline
+	storage & SELECT & \texttt{SELECT key, value\_json, updated\_at, version FROM user\_storage WHERE user\_id = \$1}. \\ \hline
+	storage & UPSERT & \texttt{INSERT ... ON CONFLICT(user\_id, key) DO UPDATE}. \\ \hline
+	storage & DELETE & \texttt{DELETE FROM user\_storage WHERE user\_id = \$1 AND key = \$2}. \\ \hline
+	social & SELECT & \texttt{SELECT ... FROM social\_posts ORDER BY pinned DESC LIMIT 200}. \\ \hline
+	social & INSERT & \texttt{INSERT INTO social\_posts (id, author, content, ...)}. \\ \hline
+	social & batch & \texttt{... WHERE post\_id = ANY(\$1::text[])} для лайков, реакций, комментариев. \\ \hline
+	social & avatars & \texttt{SELECT u.username, up.avatar\_url FROM users u LEFT JOIN user\_profiles ...}. \\ \hline
+	training & UPSERT & \texttt{INSERT INTO training\_plans ... ON CONFLICT(id) DO UPDATE}. \\ \hline
+	training & analytics & \texttt{SELECT workout\_date, ex\_id, ex\_name, muscle, sets FROM training\_workouts}. \\ \hline
+\end{xltabular}
+\renewcommand{\arraystretch}{1.0}
+
+\subsection{Фрагменты кода обработчиков социальных операций}
+
+Фрагмент обработчика переключения лайка представлен на рисунке~\ref{fig:rp-like}, фрагмент проверки emoji-реакций --- на рисунке~\ref{fig:rp-react}.
+
+\begin{figure}[H]
+	\centering
+	\begin{lstlisting}[language=Java]
+		const exists = await get(
+		"SELECT post_id FROM social_likes WHERE post_id = $1 AND username = $2",
+		[postId, me]);
+		if (exists) {
+			await run("DELETE FROM social_likes WHERE post_id = $1 AND username = $2", [postId, me]);
+			await run("DELETE FROM social_reactions WHERE post_id = $1 AND emoji = $2 AND username = $3",
+			[postId, "heart_emoji", me]);
+			res.json({ ok: true, liked: false });
+			return;
+		}
+		await run("INSERT INTO social_likes (post_id, username, created_at) VALUES ($1, $2, $3)",
+		[postId, me, Date.now()]);
+		res.json({ ok: true, liked: true });
+	\end{lstlisting}
+	\caption{Фрагмент обработчика \texttt{POST /api/social/posts/:id/like}}
+	\label{fig:rp-like}
+\end{figure}
+
+\begin{figure}[H]
+	\centering
+	\begin{lstlisting}[language=Java]
+		const allowed = new Set(["heart", "fire", "muscle", "dislike"]);
+		if (!allowed.has(emoji)) {
+			res.status(400).json({ error: "Nekorrektnye dannye" });
+			return;
+		}
+		const exists = await get(
+		"SELECT post_id FROM social_reactions WHERE post_id = $1 AND emoji = $2 AND username = $3",
+		[postId, emoji, me]);
+	\end{lstlisting}
+	\caption{Фрагмент проверки допустимых emoji в \texttt{POST /api/social/posts/:id/react}}
+	\label{fig:rp-react}
+\end{figure}
+
+В рабочей версии \texttt{social.routes.js} множество \texttt{allowed} содержит символы Unicode emoji; при тестировании проверялось соответствие клиентским кнопкам реакций.

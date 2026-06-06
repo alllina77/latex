@@ -1,0 +1,549 @@
+\section{Технический проект}
+
+\subsection{Общая характеристика организации решения задачи}
+
+Система построена по схеме <<клиент -- сервер>>. Сервер на Node.js принимает HTTP-запросы: проверяет логин и пароль, выдаёт и проверяет JWT, выполняет запросы к PostgreSQL, собирает ответы социальной ленты в JSON и отдаёт их клиенту. Статические файлы интерфейса (HTML, CSS, JavaScript, ресурсы) отдаются из каталога фронтенда тем же процессом. Если приходит GET по пути, для которого нет отдельного обработчика, сервер отдаёт главную HTML-страницу клиента; маршрутизация внутри приложения дальше выполняется на стороне браузера (одностраничное приложение).
+
+Условно выделяются три уровня:
+\begin{enumerate}
+	\item Клиент: работа с DOM, сценарии с суффиксом <<.module.js>>, локальное хранилище браузера, построение графиков с помощью Chart.js.
+	\item Сервер приложения: маршруты Express, проверка входных данных, ограничение числа запросов на регистрацию и вход.
+	\item Данные: таблицы PostgreSQL, доступ через пул соединений библиотеки pg.
+\end{enumerate}
+
+После успешного входа клиент в последующих запросах к защищённым URL передаёт JWT в заголовке Authorization. Обработчик маршрута извлекает из токена userId и username и подставляет их в объект запроса. Дополнительные данные пользователя (например, настройки экранов, сохранённые на клиенте) синхронизируются с таблицей user\_storage.
+
+На рисунке~\ref{fig:componentinteraction} показана общая схема взаимодействия компонентов развёрнутой системы: авторизованный пользователь работает через браузер с одностраничным приложением; запросы к REST API и раздача статики выполняются сервером Node.js\,/\,Express; персистентные данные учётных записей, профиля, пользовательского хранилища и социальной ленты хранятся в PostgreSQL; справочные JSON-файлы и библиотека Chart.js подгружаются из статического каталога фронтенда (тот же HTTP-сервер).
+
+\begin{figure}[H]
+	\centering
+	\includegraphics[width=0.98\textwidth]{images/component_interaction}
+	\caption{Общая схема взаимодействия компонентов приложения fitness-diplom}
+	\label{fig:componentinteraction}
+\end{figure}
+
+\subsection{Обоснование выбора технологии проектирования}
+
+Стек выбирался из требований задания: нужны реляционная БД с явной схемой, REST API, сервер на JavaScript и возможность отдать готовый статический фронтенд без обязательной сборки через отдельный бандлер.
+
+\subsubsection{Платформа Node.js и каркас Express}
+
+Сервер и клиент используют один язык (JavaScript), форматы обмена фиксированы в JSON. Очередь событий Node.js обрабатывает множество коротких HTTP-запросов без выделения отдельного потока на каждое соединение.
+
+В проекте подключён Express: к нему навешиваются middleware, задаются пути API и раздача файлов из каталога фронтенда. Через Express подключены разбор JSON в теле запроса, cors, helmet, ограничение частоты запросов на /api/auth/register и /api/auth/login, раздача статики и единый обработчик необработанных ошибок с ответом 500.
+
+\subsubsection{СУБД PostgreSQL}
+
+Данные хранятся в PostgreSQL: используются внешние ключи, уникальные ограничения и каскадное удаление. Для строки профиля применяется одна команда INSERT ... ON CONFLICT DO UPDATE: при совпадении ключа пользователя выполняется обновление полей без отдельной проверки <<запись есть или нет>>. Временные метки в профиле имеют тип TIMESTAMPTZ; первичный ключ пользователя в таблице users -- BIGSERIAL.
+
+\subsubsection{JWT и bcrypt}
+
+В JWT записываются утверждения userId и username. Клиент передаёт токен в заголовке вида Authorization: Bearer <token>. Срок жизни задаётся переменной окружения JWT\_EXPIRES\_IN (если не задана, в коде используется значение по умолчанию, например семь суток). Без переменной JWT\_SECRET процесс при старте завершается с ошибкой, чтобы сервер не работал без заданного секрета подписи. В таблице users хранится не пароль, а поле password\_hash: пароль перед записью пропускается через bcrypt (в коде задаётся число раундов, например~10). При входе используется bcrypt.compare.
+
+\subsection{Архитектура серверного приложения}
+
+\subsubsection{Структурная декомпозиция и порядок запуска}
+
+Точка входа -- backend/src/server.js. В начале файла подключаются зависимости и модуль backend/src/db.js. Метод initDb из db.js создаёт отсутствующие таблицы. HTTP-сервер вызывает listen только после успешного выполнения initDb; при ошибке подключения к БД процесс завершается.
+
+Маршруты HTTP (регистрация, вход, профиль, хранилище, социальная лента, служебный health) объявлены в server.js в виде цепочек app.get, app.post, app.put, app.delete. Общая логика таких файлов: один процесс, один файл с маршрутизацией и обработчиками, вызов функций из db.js для SQL.
+
+\subsubsection{Конвейер middleware}
+
+Обработчики подключаются в фиксированном порядке (его менять нельзя: позже подключённый middleware видит уже изменённый запрос и ответ).
+
+\begin{enumerate}
+	\item App.set("trust proxy", 1) -- Express учитывает цепочку прокси при определении IP клиента (нужно для express-rate-limit и логирования за reverse proxy).
+	\item Helmet с опцией crossOriginResourcePolicy: false -- включается стандартный набор заголовков безопасности; политика CORP отключена, чтобы браузер не блокировал загрузку статики при кросс-доменной раздаче с сервера разработки.
+	\item Cors с разрешёнными источниками из переменной CORS\_ORIGIN: либо одна строка <<*>>, либо список URL через запятую.
+	\item Express.json(\{ limit: "8mb" \}) -- тело запроса с Content-Type application/json разбирается в req.body; лимит 8\,Мб ограничивает размер тела.
+	\item Express.static(FRONTEND\_DIR) -- из константы FRONTEND\_DIR (в коде путь строится относительно каталога backend/src) отдаются файлы клиента.
+\end{enumerate}
+
+После этого в том же файле регистрируются маршруты API и обработчик GET /health. В конце цепочки -- функция с четырьмя аргументами (err, req, res, next): любая переданная в неё ошибка превращается в ответ 500 с JSON-объектом \{ "error": "Внутренняя ошибка сервера" \} без текста stack trace в теле ответа.
+
+Асинхронные функции оборачиваются в asyncHandler. Внутри asyncHandler вызывается next(err), если промис отклонён; иначе необработанное исключение в async-обработчике могло бы оставить запрос без ответа.
+
+\subsubsection{Режим SPA и раздача интерфейса}
+
+Если запрос GET не попал ни под один зарегистрированный путь API и не был обработан express.static, выполняется sendFile к файлу главной страницы SPA. Прямой ввод адреса в адресной строке не даёт 404 для <<клиентских>> путей: дальше маршрутизацию выполняет скрипт разработчика на стороне браузера.
+
+\subsection{Диаграмма компонентов}
+
+На рисунке~\ref{fig:servercomponents} показана декомпозиция серверной части: приложение Express (middleware, карта маршрутов, статика, обработка ошибок), блоки аутентификации, данных пользователя (профиль и хранилище ключ -- значение), социальной ленты, вспомогательных функций, а также доступ к данным через db.js и PostgreSQL.
+
+\begin{figure}[H]
+	\centering
+	\includegraphics[width=0.98\textwidth]{server_components}
+	\caption{Диаграмма компонентов серверной части приложения}
+	\label{fig:servercomponents}
+\end{figure}
+
+Логика взаимодействия с БД сосредоточена в db.js; server.js вызывает функции run, get, all и отдельные запросы, сформированные в обработчиках маршрутов. Ответы клиенту в основном в формате JSON; HTML и статические ресурсы отдаются из каталога фронтенда.
+
+\subsection{Подсистема доступа к данным}
+
+\subsubsection{Пул соединений и режим SSL}
+
+В db.js создаётся экземпляр pg.Pool. Строка подключения берётся из переменной окружения DATABASE\_URL. Если её нет, процесс завершается.
+
+Условия включения TLS к серверу PostgreSQL заданы в коде: отдельно учитываются PG\_SSL=true, NODE\_ENV=production и наличие sslmode=require в строке подключения. При включении SSL в используемой конфигурации для облачных СУБД задаётся rejectUnauthorized: false (клиент не проверяет сертификат сервера по цепочке до доверенного УЦ).
+
+\subsubsection{Операции run, get, all}
+
+Функция run отправляет SQL-команду через пул. Возвращаются число затронутых строк, массив строк результата (если есть) и lastID (значение из RETURNING id после вставки пользователя, если оно есть в запросе).
+
+Функция get возвращает первую строку набора или undefined, если строк нет.
+
+Функция all возвращает массив всех строк.
+
+В тексте запросов везде используются параметры \$1, \$2, \ldots; значения передаются отдельным массивом, а не подстановкой строки в текст SQL.
+
+\subsubsection{Инициализация схемы}
+
+initDb применяет миграции 001\_init.sql и 002\_upgrade\_training\_and\_profile.sql. В схеме присутствуют таблицы users, user\_profiles, user\_storage, social\_*, training\_plans, training\_workouts и служебная таблица schema\_migrations. Для зависимых таблиц заданы внешние ключи и ON DELETE CASCADE. Если initDb завершается ошибкой, listen не вызывается.
+
+\subsection{Идентификация, аутентификация и ограничение нагрузки}
+
+\subsubsection{Регистрация и вход}
+
+Маршруты POST /api/auth/register и POST /api/auth/login обёрнуты в express-rate-limit: с одного IP (или иного ключа, заданного в коде) не более 100 запросов за 15 минут. При превышении клиент получает JSON с сообщением о блокировке.
+
+При регистрации проверяются: длина username (не короче трёх символов), длина пароля (не короче шести), наличие полей профиля (имя, фамилия, дата рождения, пол), значение пола только male или female. Если username уже есть в users, ответ 409. Иначе пароль хэшируется, в users добавляется строка, в user\_profiles -- строка с тем же user\_id; в ответ 201 в теле отдаётся JWT.
+
+При входе выполняется SELECT по username. Если строки нет или bcrypt.compare возвращает false, ответ всегда 401 с одним и тем же сообщением, без уточнения <<неверный логин>> или <<неверный пароль>>.
+
+\subsubsection{Проверка JWT на защищённых маршрутах}
+
+authMiddleware читает заголовок Authorization, ожидает префикс Bearer, выделяет токен и вызывает jwt.verify с секретом из окружения. В req.user записываются userId и username. Любая ошибка проверки даёт ответ 401.
+
+\subsection{Реализация прикладных сервисов и спецификация API}
+
+\subsubsection{Профиль и данные учётной записи}
+
+GET /api/auth/me собирает данные из users и user\_profiles по userId из JWT и возвращает один JSON.
+
+GET /api/profile и PUT /api/profile работают только с таблицей user\_profiles. При PUT обновление делается через INSERT ... ON CONFLICT (user\_id) DO UPDATE. Поле avatar\_photo: если в JSON тела нет ключей, относящихся к аватару, в БД остаётся предыдущее значение; иначе подставляется новое. Строка avatar\_photo перед записью обрезается до 1\,800\,000 символов.
+
+Функция buildProfilePayload приводит имена полей из формата API (camelCase) к именам столбцов (snake\_case) и обратно при формировании ответа.
+
+\subsubsection{Пользовательское хранилище ключ -- значение}
+
+Таблица user\_storage: столбцы user\_id, key, value\_json, updated\_at; уникальность пары (user\_id, key). GET /api/storage возвращает все пары текущего пользователя. PUT /api/storage/:key записывает или обновляет значение для ключа. DELETE /api/storage/:key удаляет строку. Ключ в пути декодируется так же, как принято для URL.
+
+\subsubsection{Социальная лента}
+
+Посты, комментарии, лайки и реакции лежат в разных таблицах. Автор поста и комментария хранится как текстовый логин (TEXT), без отдельной таблицы <<авторов>>.
+
+Функция fetchSocialPosts в server.js выполняет:
+\begin{itemize}
+	\item выборку до 200 постов: сначала с признаком pinned, затем по убыванию времени;
+	\item отдельные запросы лайков, реакций и комментариев для списка id постов (параметризация через массивы и ANY(\$1::text[]));
+	\item сборку вложенного JSON для клиента;
+	\item выборку аватаров из user\_profiles по множеству логинов авторов постов и комментариев.
+\end{itemize}
+
+Новые id постов и комментариев строятся функцией uid (случайная подстрока с префиксом). POST /api/social/posts/:id/like переключает состояние лайка: повторный запрос снимает лайк и связанную реакцию <<сердце>>, если она была. POST /api/social/posts/:id/react принимает JSON с полем emoji; допустимый набор эмодзи зашит в код (четыре варианта, в том числе <<сердце>>, <<огонь>>, <<мышцы>> и отрицательная оценка). Закрепление поста переключается маршрутом pin.
+
+subsubsection{Доменная подсистема тренировок и прогресса}
+
+На сервере выделена предметная подсистема \emph{тренировок}, дополняющая синхронизацию через \texttt{user\_storage}. Клиент хранит быстрые локальные копии в ключах \texttt{trainingPlans\_v3} и \texttt{trainingWorkouts\_v4}, но основные операции выполняются через \texttt{/api/training/*}: планы пишутся в \texttt{training\_plans}, а выполненные упражнения -- в \texttt{training\_workouts}.
+
+Таблица \texttt{training\_plans} хранит название плана и массив дней в JSONB. Таблица \texttt{training\_workouts} фиксирует выполненные упражнения: дату, план, идентификатор и название упражнения, группу мышц и массив подходов. Сервис \texttt{training.service.js} проверяет структуру плана и подходов, отбрасывает пустые подходы и рассчитывает аналитику прогресса.
+
+Модуль \texttt{training.service.js} реализует:
+\begin{itemize}
+	\item \texttt{validatePlanPayload} -- проверку названия плана, дней и упражнений;
+	\item \texttt{validateWorkoutPayload} -- проверку даты, упражнения и подходов;
+	\item \texttt{buildAnalytics} -- динамику максимального веса, тоннажа и нагрузки по мышечным группам.
+\end{itemize}
+
+Регистрация пользователя выполняется в транзакции (\texttt{withTransaction}): вставка в \texttt{users} и \texttt{user\_profiles} атомарны. Маршрут \texttt{GET /health} проверяет доступность процесса и возвращает служебный JSON \texttt{\{"ok": true, "service": "fitness-backend"\}}.
+
+\subsubsection{Перечень конечных точек REST API}
+
+Перечень маршрутов приведён в таблице \ref{api:table}.
+
+\begin{xltabular}{\textwidth}{|p{4.8cm}|X|}
+	\caption{Конечные точки REST API серверной подсистемы\label{api:table}}\\ \hline
+	\centrow Метод и путь & \centrow Назначение и условия доступа \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{api:table}}
+	\centrow Метод и путь & \centrow Назначение и условия доступа \\ \hline
+	\finishhead
+	GET /health & Контроль доступности процесса; без JWT. \\ \hline
+	POST /api/auth/register & Регистрация; тело с учётными данными и полями профиля; ограничение частоты; ответ 201 и JWT. \\ \hline
+	POST /api/auth/login & Вход; ограничение частоты; ответ 200 и JWT. \\ \hline
+	GET /api/auth/me & Пользователь и профиль по JWT. \\ \hline
+	GET /api/profile & Чтение профиля; JWT. \\ \hline
+	PUT /api/profile & Запись/обновление профиля; JWT. \\ \hline
+	POST /api/profile/avatar & Запись ссылки на аватар; JWT. \\ \hline
+	GET /api/storage & Список пар ключ -- значение; JWT. \\ \hline
+	PUT /api/storage/:key & Запись значения по ключу; JWT. \\ \hline
+	DELETE /api/storage/:key & Удаление ключа; JWT. \\ \hline
+	GET /api/training/plans & Список планов; JWT. \\ \hline
+	POST /api/training/plans & Создание или обновление плана; JWT; 201. \\ \hline
+	DELETE /api/training/plans/:id & Удаление плана; JWT. \\ \hline
+	GET /api/training/workouts & Журнал упражнений с фильтрами дат; JWT. \\ \hline
+	POST /api/training/workouts & Фиксация выполненного упражнения; JWT; 201. \\ \hline
+	GET /api/training/analytics & Аналитика прогресса; JWT. \\ \hline
+	GET /api/training/stats & Общие показатели тренировок; JWT. \\ \hline
+	GET /api/social/posts & Лента; JWT. \\ \hline
+	POST /api/social/posts & Новый пост; JWT; 201. \\ \hline
+	POST /api/social/posts/ :id/comments & Комментарий; JWT. \\ \hline
+	POST /api/social/posts/:id/like & Лайк; JWT. \\ \hline
+	POST /api/social/posts/:id/react & Реакция; JWT; тело \{ emoji \}. \\ \hline
+	POST /api/social/posts/:id/pin & Закрепление; JWT. \\ \hline
+\end{xltabular}
+
+Ниже приведены типовые структуры JSON, возвращаемые сервером при успешном выполнении запросов (поля с многоточием обозначают произвольные строковые или числовые значения; в реальных ответах JWT и длинные поля avatar\_photo могут быть существенно больше).
+
+GET /health (код 200).
+\begin{lstlisting}
+	{
+		"ok": true,
+		"service": "fitness-backend"
+	}
+\end{lstlisting}
+
+POST /api/training/workouts (код 201).
+\begin{lstlisting}
+	{
+		"ok": true,
+		"id": "w_a1b2c3d4"
+	}
+\end{lstlisting}
+
+GET /api/training/stats (код 200).
+\begin{lstlisting}
+	{
+		"stats": {
+			"workoutsCount": 12,
+			"setsCount": 96,
+			"totalVolume": 12400
+		}
+	}
+\end{lstlisting}
+
+POST /api/auth/register (код 201).
+\begin{lstlisting}
+	{
+		"token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+		"user": {
+			"id": 1,
+			"username": "ivan_petrov",
+			"firstName": "Иван",
+			"lastName": "Петров"
+		}
+	}
+\end{lstlisting}
+
+POST /api/auth/login (код 200).
+\begin{lstlisting}
+	{
+		"token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+		"user": {
+			"id": 1,
+			"username": "ivan_petrov"
+		}
+	}
+\end{lstlisting}
+
+GET /api/auth/me (код 200).
+\begin{lstlisting}
+	{
+		"user": {
+			"id": 1,
+			"username": "ivan_petrov",
+			"created_at": "2026-05-01T12:00:00.000Z"
+		},
+		"profile": {
+			"first_name": "Иван",
+			"last_name": "Петров",
+			"middle_name": "",
+			"birth_date": "15.03.2000",
+			"gender": "male",
+			"height_cm": 180,
+			"weight_kg": 75,
+			"target_weight_kg": 72,
+			"activity_level": "moderate",
+			"fitness_goal": "muscle_gain",
+			"city": "Москва",
+			"phone": "",
+			"emergency_contact": "",
+			"medical_notes": "",
+			"avatarUrl": ""
+		}
+	}
+\end{lstlisting}
+
+GET /api/profile (код 200).
+\begin{lstlisting}
+	{
+		"profile": {
+			"first_name": "Иван",
+			"last_name": "Петров",
+			"middle_name": "",
+			"birth_date": "15.03.2000",
+			"gender": "male",
+			"height_cm": 180,
+			"weight_kg": 75,
+			"target_weight_kg": 72,
+			"activity_level": "moderate",
+			"fitness_goal": "muscle_gain",
+			"city": "Москва",
+			"phone": "",
+			"emergency_contact": "",
+			"medical_notes": "",
+			"avatarUrl": ""
+		}
+	}
+\end{lstlisting}
+
+PUT /api/profile (код 200).
+\begin{lstlisting}
+	{ "ok": true }
+\end{lstlisting}
+
+GET /api/storage (код 200).
+Ключи в объекте items соответствуют именам, под которыми клиент сохраняет данные (планы тренировок, дневник питания, настройки аватара и т.\,п.); поле value содержит JSON, а version используется для контроля конфликтов.
+\begin{lstlisting}
+	{
+		"items": {
+			"trainingPlans_v3": {
+				"value": [{ "id": "plan1", "name": "Мой план" }],
+				"updatedAt": "2026-05-10T18:30:00.000Z",
+				"version": 2
+			},
+			"nutritionEntries_v1": {
+				"value": [{ "date": "2026-05-10", "items": [] }],
+				"updatedAt": "2026-05-10T19:00:00.000Z",
+				"version": 1
+			}
+		}
+	}
+\end{lstlisting}
+
+PUT /api/storage/:key (код 200).
+\begin{lstlisting}
+	{ "ok": true, "version": 3 }
+\end{lstlisting}
+
+DELETE /api/storage/:key (код 200).
+\begin{lstlisting}
+	{ "ok": true }
+\end{lstlisting}
+
+GET /api/social/posts (код 200).
+\begin{lstlisting}
+	{
+		"posts": [
+		{
+			"id": "post_a1b2c3d4",
+			"author": "ivan_petrov",
+			"content": "Завершил тренировку ног!",
+			"createdAt": 1715600000000,
+			"pinned": false,
+			"likes": ["maria_fit"],
+			"reactions": {
+				"❤️": ["maria_fit"],
+				"🔥": [],
+				"💪": ["alex_gym"],
+				"👎": []
+			},
+			"comments": [
+			{
+				"id": "c_x9y8z7",
+				"author": "maria_fit",
+				"text": "Отличный результат!",
+				"createdAt": 1715600100000,
+				"authorAvatar": ""
+			}
+			],
+			"authorAvatar": ""
+		}
+		]
+	}
+\end{lstlisting}
+
+POST /api/social/posts (код 201).
+\begin{lstlisting}
+	{ "ok": true, "id": "post_a1b2c3d4" }
+\end{lstlisting}
+
+POST /api/social/posts/:id/comments (код 200).
+\begin{lstlisting}
+	{ "ok": true, "id": "c_x9y8z7" }
+\end{lstlisting}
+
+POST /api/social/posts/:id/like (код 200).
+\begin{lstlisting}
+	{ "ok": true, "liked": true }
+\end{lstlisting}
+При повторном запросе (снятие лайка) в поле liked возвращается false.
+
+POST /api/social/posts/:id/react (код 200).
+\begin{lstlisting}
+	{ "ok": true, "active": true }
+\end{lstlisting}
+При повторном запросе с тем же emoji (снятие реакции) в поле active возвращается false.
+
+POST /api/social/posts/:id/pin (код 200).
+\begin{lstlisting}
+	{ "ok": true, "pinned": true }
+\end{lstlisting}
+
+Ответы об ошибках (коды 400, 401, 404, 409, 500).
+Единый формат: объект с полем error, например \texttt{\{"error": "Неверный логин или пароль"\}} (401), \texttt{\{"error": "Пользователь уже существует"\}} (409), \texttt{\{"error": "Внутренняя ошибка сервера"\}} (500).
+
+\subsubsection{Соглашения о кодах ответов и формате ошибок}
+
+Успешное чтение и обновление: 200. Создание пользователя или поста: 201. Ошибки клиента: 400 (валидация, пустые обязательные поля), 401 (нет или неверный JWT, неверный пароль), 404 (нет сущности), 409 (занятый логин). Ошибка сервера: 500, тело \{ "error": "..." \}. Описание кодов HTTP и использование JSON в теле ответа согласуются с RFC~7231 и принятой практикой REST.
+
+\subsection{Проект данных программной системы}
+
+\subsubsection{Описание сущностей серверной части}
+
+Связи между сущностями представлены на рисунке~\ref{fig:erdiagram}.
+
+\begin{figure}[H]
+	\centering
+	\includegraphics[width=0.80\textwidth]{images/er_diagram}
+	\caption{ER-диаграмма базы данных}
+	\label{fig:erdiagram}
+\end{figure}
+
+Сводка полей приведена в таблицах \ref{tab:users} -- \ref{tab:react}. В social\_posts поле времени created\_at имеет тип BIGINT (миллисекунды), чтобы совпадать с тем, как время задаётся на клиенте.
+
+\begin{xltabular}{\textwidth}{|p{3.4cm}|p{3.6cm}|X|}
+	\caption{Сущность <<Пользователь>> (users)\label{tab:users}}\\ \hline
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:users}}
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\finishhead
+	id & BIGSERIAL, PK & Суррогатный ключ. \\ \hline
+	username & TEXT, UNIQUE & Логин. \\ \hline
+	password\_hash & TEXT & Хэш пароля (bcrypt). \\ \hline
+	created\_at & TIMESTAMPTZ & Время регистрации. \\ \hline
+\end{xltabular}
+
+\begin{xltabular}{\textwidth}{|p{3.7cm}|p{3.6cm}|X|}
+	\caption{Сущность <<Профиль пользователя>> (user\_profiles)\label{tab:profiles}}\\ \hline
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:profiles}}
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\finishhead
+	user\_id & BIGINT, PK/FK & Ссылка на users.id. \\ \hline
+	first\_name, last\_name, middle\_name & TEXT & ФИО. \\ \hline
+	birth\_date, gender & TEXT & Дата рождения и пол. \\ \hline
+	height\_cm, weight\_kg, target\_weight\_kg & DOUBLE PRECISION & Антропометрия и цель. \\ \hline
+	activity\_level, fitness\_goal & TEXT & Уровень активности и цель тренировок. \\ \hline
+	city, phone, emergency\_contact & TEXT & Контактные данные. \\ \hline
+	medical\_notes & TEXT & Примечания пользователя. \\ \hline
+	avatar\_photo & TEXT & Строка изображения (усечение на сервере). \\ \hline
+	updated\_at & TIMESTAMPTZ & Время последнего обновления. \\ \hline
+\end{xltabular}
+
+\begin{xltabular}{\textwidth}{|p{3.4cm}|p{3.6cm}|X|}
+	\caption{Сущность <<Пользовательское хранилище>> (user\_storage)\label{tab:storage}}\\ \hline
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:storage}}
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\finishhead
+	id & BIGSERIAL, PK & Идентификатор строки. \\ \hline
+	user\_id & BIGINT, FK & Владелец данных. \\ \hline
+	key & TEXT & Имя ключа (уникально в паре с user\_id). \\ \hline
+	value\_json & TEXT & Сериализованное значение. \\ \hline
+	updated\_at & TIMESTAMPTZ & Метка обновления. \\ \hline
+\end{xltabular}
+
+\begin{xltabular}{\textwidth}{|p{3.4cm}|p{3.6cm}|X|}
+	\caption{Сущность <<План тренировок>> (training\_plans)\label{tab:training-plans}}\\ \hline
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:training-plans}}
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\finishhead
+	id & TEXT, PK & Идентификатор плана (генерируется на клиенте или сервере). \\ \hline
+	user\_id & BIGINT, FK & Владелец плана; ссылка на users.id. \\ \hline
+	name & TEXT & Наименование программы тренировок. \\ \hline
+	days & JSONB & Структура плана по дням цикла (упражнения, параметры нагрузки). \\ \hline
+	created\_at & TIMESTAMPTZ & Время создания записи. \\ \hline
+	updated\_at & TIMESTAMPTZ & Время последнего изменения плана. \\ \hline
+\end{xltabular}
+
+\begin{xltabular}{\textwidth}{|p{3.4cm}|p{3.6cm}|X|}
+	\caption{Сущность <<Выполненное упражнение>> (training\_workouts)\label{tab:training-workouts}}\\ \hline
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:training-workouts}}
+	\centrow Поле & \centrow Тип & \centrow Назначение \\ \hline
+	\finishhead
+	id & TEXT, PK & Идентификатор записи в журнале. \\ \hline
+	user\_id & BIGINT, FK & Пользователь; ссылка на users.id. \\ \hline
+	plan\_id & TEXT & Связь с планом training\_plans.id (может быть пустой). \\ \hline
+	workout\_date & DATE & Календарная дата выполнения. \\ \hline
+	ex\_id & TEXT & Идентификатор упражнения из справочника клиента. \\ \hline
+	ex\_name & TEXT & Наименование упражнения для отображения. \\ \hline
+	muscle & TEXT & Группа мышц (для аналитики нагрузки). \\ \hline
+	sets & JSONB & Массив подходов (повторения, вес, длительность и др.). \\ \hline
+	created\_at & TIMESTAMPTZ & Время фиксации записи на сервере. \\ \hline
+\end{xltabular}
+
+\begin{xltabular}{\textwidth}{|p{3.3cm}|p{3.6cm}|X|}
+	\caption{Сущности социальной ленты (social\_posts, social\_comments, social\_likes, social\_reactions)\label{tab:react}}\\ \hline
+	\centrow Таблица & \centrow Ключ & \centrow Содержание \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:react}}
+	\centrow Таблица & \centrow Ключ & \centrow Содержание \\ \hline
+	\finishhead
+	social\_posts & id (TEXT, PK) & Автор (логин), текст, время, признак pin. \\ \hline
+	social\_comments & id, post\_id & Текст комментария, автор, время. \\ \hline
+	social\_likes & post\_id + username & Отметка <<лайк>>. \\ \hline
+	social\_reactions & post\_id + emoji + username & Эмодзи-реакция из разрешённого набора. \\ \hline
+\end{xltabular}
+
+\subsection{Конфигурация окружения}
+
+Переменные окружения серверной подсистемы описаны в таблице \ref{tab:env}.
+
+\begin{xltabular}{\textwidth}{|p{4.2cm}|p{2.4cm}|X|}
+	\caption{Переменные окружения серверной подсистемы\label{tab:env}}\\ \hline
+	\centrow Имя & \centrow Обяз. & \centrow Назначение \\ \hline
+	\endfirsthead
+	\continuecaption{Продолжение таблицы \ref{tab:env}}
+	\centrow Имя & \centrow Обяз. & \centrow Назначение \\ \hline
+	\finishhead
+	DATABASE\_URL & да & Строка подключения PostgreSQL. \\ \hline
+	JWT\_SECRET & да & Секрет подписи JWT. \\ \hline
+	JWT\_EXPIRES\_IN & нет & Срок жизни токена (например, 7d). \\ \hline
+	PORT & нет & Порт HTTP (по умолчанию 4000). \\ \hline
+	CORS\_ORIGIN & нет & Разрешённые источники или <<*>>. \\ \hline
+	PG\_SSL & нет & Включение SSL к СУБД (true/false). \\ \hline
+	NODE\_ENV & нет & Учитывается при выборе режима SSL. \\ \hline
+\end{xltabular}
+
+\subsection{Информационная безопасность}
+
+В реализации применены: хэширование паролей bcrypt; подпись JWT и обязательная переменная JWT\_SECRET; ограничение частоты на регистрации и входе; заголовки через helmet; ограничение размера JSON; обрезка длинных строк аватара; параметризованные запросы к БД; при ответе 500 клиенту не отправляется текст исключения. При обработке персональных данных учитываются требования действующего законодательства РФ.
+
+\subsection{Производительность, масштабирование и наблюдаемость}
+
+Запущен один процесс Node.js и один пул подключений к PostgreSQL. Состояние входа не хранится в памяти сервера: вся идентификация на REST-запросах строится на JWT. Несколько экземпляров приложения за балансировщиком возможны при общей БД и одинаковом JWT\_SECRET; одновременная запись одной и той же пары (user\_id, key) в user\_storage из разных запросов может привести к потере последнего при несогласованном порядке применения ответов. Для проверки работы процесса используется маршрут GET /health и вывод в консоль.
+
+\subsection{Ограничения реализации и направления развития}
+
+Реализовано без refresh-токенов и без отзыва JWT после выдачи. Ограничение частоты не на всех маршрутах. Лента без пагинации ограничена 200 постами в одном ответе. Синхронизация user\_storage идёт по одному ключу на запрос. В репозитории нет автоматических тестов API. Возможные доработки: пагинация ленты, пакетная запись в user\_storage, вынесение медиа из БД, канал обновлений ленты в реальном времени, тесты по контракту API.
+
+\subsection{Запуск и проверка серверной подсистемы}
+
+Нужны: ОС с 64-разрядной архитектурой, установленные Node.js (желательно LTS) и PostgreSQL, браузер с включённым JavaScript. Создаётся база и учётная запись в СУБД. В файле .env в корне backend (или в каталоге, откуда запускается процесс) задаются как минимум DATABASE\_URL и JWT\_SECRET; при необходимости PORT, CORS\_ORIGIN, JWT\_EXPIRES\_IN, PG\_SSL. В каталоге backend выполняются npm install и npm запуск (npm start или команда из package.json). Проверка: в консоли сообщение о прослушивании порта; запрос GET http://localhost:<PORT>/health возвращает JSON с признаком работоспособности. Открытие корня сайта в браузере загружает SPA. Таблицы создаются при старте в initDb.
+
+\subsection{Развёртывание на платформе Render}
+
+Для публичного доступа к приложению использована платформа Render (PaaS). Развёрнут веб-сервис, собирающий зависимости и запускающий Node.js-процесс по командам из \texttt{package.json}; в панели управления заданы те же переменные окружения, что и для локального запуска (табл.~\ref{tab:env}): в частности, \texttt{DATABASE\_URL} указывает на управляемый экземпляр PostgreSQL (или внешнюю БД с доступом по сети), \texttt{JWT\_SECRET} и прочие параметры -- в соответствии с требованиями безопасности и политикой подключения к СУБД (при необходимости задаётся \texttt{PG\_SSL} и\,/\,или режим \texttt{sslmode} в строке подключения). Для разрешения запросов из браузера к отдаваемому с фронтенда интерфейсу переменная \texttt{CORS\_ORIGIN} содержит публичный URL сервиса.
+
+Рабочий адрес развёрнутого приложения: \url{https://fitness-life.onrender.com/}. По этому адресу пользователь получает статическую оболочку SPA; обращения к API уходят на тот же хост. На бесплатном тарифе возможна задержка при первом обращении после простоя (<<пробуждение>> сервиса); при доступности процесса ответ на \texttt{GET /health} соответствует описанию в таблице \ref{api:table}.

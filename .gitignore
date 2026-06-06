@@ -1,0 +1,14 @@
+*~
+*.aux
+*.pdf
+*.dvi
+*.log
+*.toc
+*.out
+*.synctex.gz
+*.lpc
+*.lop
+node_modules/
+backend/.env
+.env
+*.sqlite
